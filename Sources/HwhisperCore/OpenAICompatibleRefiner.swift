@@ -38,6 +38,24 @@ public enum RefinerProvider: String, Sendable, CaseIterable {
         }
     }
 
+    /// Models to fail over to when the chosen one is overloaded (503), rate
+    /// limited (429), hung, or gone (404). Capacity is per model, so retrying
+    /// the SAME model mostly hits the same wall: on 2026-12-02 every raw
+    /// fallback in the log was gemini-3.1-flash-lite 503/timeouts, and a paired
+    /// probe got 503 or a 30s+ stall on 8 of 12 calls to it while
+    /// gemini-3.5-flash-lite answered 12/12 in ~1s. The bar for an entry is
+    /// "beats raw text", not "matches the primary": with the current prompt
+    /// gemini-3.5-flash-lite scores 27/31 on the gate (all safety cases pass;
+    /// misses are one leftover filler or an unlisted 2-item list), while the
+    /// alternative is the raw transcript with every filler intact. Check a
+    /// candidate with `HWHISPER_GATE_MODEL=<id> .build/debug/HwhisperEval --refine-suite`.
+    public var failoverModels: [String] {
+        switch self {
+        case .gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        case .groq, .ollama, .custom: []
+        }
+    }
+
     /// The local Ollama server needs no API key; every other preset (and
     /// custom endpoints, which are usually also hosted APIs) does.
     public var requiresAPIKey: Bool {
@@ -151,6 +169,11 @@ public struct OpenAICompatibleRefinerConfig: Sendable {
         self.timeout = timeout
         self.style = style
         self.diagnosticLog = diagnosticLog
+    }
+
+    /// Same settings aimed at another model — for failover attempts.
+    public func with(model: String) -> OpenAICompatibleRefinerConfig {
+        .init(endpoint: endpoint, model: model, apiKey: apiKey, timeout: timeout, style: style, diagnosticLog: diagnosticLog)
     }
 }
 

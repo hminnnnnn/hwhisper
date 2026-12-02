@@ -5,29 +5,6 @@ import Foundation
 import HwhisperCore
 import UserNotifications
 
-/// Races `operation` against a hard deadline (§2 AC2: refinement is always
-/// async + timeout-bounded, default 8s, falling back to raw text). This is
-/// belt-and-suspenders on top of `OpenAICompatibleRefiner`'s own
-/// `URLSessionConfiguration` timeout — a single source of truth the call
-/// site can rely on regardless of how the underlying request hangs.
-private func withTimeout<T: Sendable>(
-    _ seconds: TimeInterval,
-    operation: @escaping @Sendable () async throws -> T
-) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await operation() }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
-            throw TextRefinerError.timedOut
-        }
-        guard let result = try await group.next() else {
-            throw TextRefinerError.timedOut
-        }
-        group.cancelAll()
-        return result
-    }
-}
-
 /// Menubar app shell (§4): wires the global hotkey, mic capture, the B1
 /// (Apple SpeechTranscriber) engine, and `TextInserter` into the dictation
 /// loop. State-machine ownership (§3.1: idle→listening→transcribing→
@@ -1421,42 +1398,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Auto-retry up to 3 times on any failure/timeout before falling back to
         // raw, so the user only has to register a key — transient errors, rate
-        // limits, and slow calls recover on their own (user request). The whole
-        // loop shares one wall-clock budget: three sequential full-timeout
-        // attempts used to stall the pipeline for up to 135s while the user's
-        // caret wandered off (2026-08 audit) — fast-failing errors still get
-        // all three retries, but timeouts can't stack past the budget.
-        let maxAttempts = 3
-        let overallBudget: TimeInterval = 45
-        let retryClock = ContinuousClock.now
-        var refined: String?
-        for attempt in 1...maxAttempts {
-            let spent = Double(retryClock.duration(to: .now).components.seconds)
-            let remaining = overallBudget - spent
-            if attempt > 1 && remaining < 2 {
-                HwhisperLog.log("refinement retry budget exhausted (\(Int(overallBudget))s) — falling back to raw text")
-                break
-            }
-            do {
-                refined = try await withTimeout(min(effectiveTimeout, max(2, remaining))) {
-                    try await refiner.refine(rawText, context: context)
-                }
-                break
-            } catch {
-                let elapsed = Date().timeIntervalSince(start)
-                if attempt < maxAttempts {
-                    HwhisperLog.log("refinement attempt \(attempt)/\(maxAttempts) failed (elapsed=\(String(format: "%.2f", elapsed))s): \(error) — retrying")
-                    showProcessingUI { recordingIndicator.showRefiningSlow("정제 재시도 중… (\(attempt + 1)/\(maxAttempts))") }
-                } else {
-                    HwhisperLog.log("refinement failed after \(maxAttempts) attempts, falling back to raw text (provider=\(provider.rawValue), model=\(model), elapsed=\(String(format: "%.2f", elapsed))s): \(error)")
+        // limits, and slow calls recover on their own (user request). Retries
+        // rotate through the provider's failover models, a stalled call is cut
+        // early while another model is left, and the whole loop shares one
+        // wall-clock budget — policy and rationale in `RefinementFailover`.
+        let failover = RefinementFailover(
+            candidates: [model] + provider.failoverModels.filter { $0 != model },
+            stallTimeout: RefinementFailover.stallTimeout(forCharacters: rawText.count, fullTimeout: effectiveTimeout),
+            fullTimeout: effectiveTimeout
+        )
+        let outcome = await failover.run(
+            refine: { attemptModel in
+                let attemptRefiner = attemptModel == model
+                    ? refiner
+                    : OpenAICompatibleRefiner(config: config.with(model: attemptModel))
+                return try await attemptRefiner.refine(rawText, context: context)
+            },
+            log: { HwhisperLog.log("\($0) [provider=\(provider.rawValue)]") },
+            onRetry: { [weak self] next in
+                Task { @MainActor in
+                    self?.showProcessingUI { self?.recordingIndicator.showRefiningSlow("정제 재시도 중… (\(next)/\(failover.maxAttempts))") }
                 }
             }
-        }
+        )
+        let refined = outcome.refined
+        let usedModel = outcome.model
         slowNotice.cancel()
 
         if let refined {
             let elapsed = Date().timeIntervalSince(start)
-            HwhisperLog.log("refinement succeeded (provider=\(provider.rawValue), model=\(model), elapsed=\(String(format: "%.2f", elapsed))s)")
+            let failoverNote = usedModel == model ? "" : ", failover from \(model)"
+            HwhisperLog.log("refinement succeeded (provider=\(provider.rawValue), model=\(usedModel)\(failoverNote), elapsed=\(String(format: "%.2f", elapsed))s)")
             await insertAndReport(text: refined, snapshot: snapshot, rawText: rawText, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
         } else {
             await insertAndReport(text: rawText, snapshot: snapshot, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)

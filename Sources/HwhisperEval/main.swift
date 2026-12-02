@@ -453,6 +453,12 @@ if #available(macOS 26.0, *) {
 engines.append(("WhisperKitRecognizer (B2, large-v3-turbo)", WhisperKitRecognizer()))
 
 let arguments = CommandLine.arguments
+if arguments.contains("--refine-failover-test") {
+    await runFailoverTest()  // exits 0 only if every scenario passes
+}
+if arguments.contains("--refine-failover-live") {
+    await runFailoverLive()
+}
 if arguments.contains("--refine-suite") {
     await runRefineSuite()  // exits 0 (100% coverage) or non-zero — release gate
 }

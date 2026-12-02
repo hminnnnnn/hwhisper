@@ -61,8 +61,12 @@ func runRefineSuite() async {
         exit(2)
     }
     let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")!
+    // The gate follows the app's default model; HWHISPER_GATE_MODEL checks a
+    // candidate (e.g. a failover model) before it's allowed to serve users.
+    let gateModel = gateModelName()
+    print("model: \(gateModel)")
     func refiner(_ s: RefinementStyle) -> OpenAICompatibleRefiner {
-        OpenAICompatibleRefiner(config: .init(endpoint: endpoint, model: "gemini-3.1-flash-lite", apiKey: key, timeout: 90, style: s))
+        OpenAICompatibleRefiner(config: .init(endpoint: endpoint, model: gateModel, apiKey: key, timeout: 90, style: s))
     }
 
     // A ~3-minute colloquial monologue (~700 chars), filler-heavy, 3 topics.
@@ -226,7 +230,7 @@ func runRefineTry(_ input: String, style: RefinementStyle, times: Int) async {
         print("credentials.json 에 gemini 키가 없습니다"); exit(2)
     }
     let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")!
-    let refiner = OpenAICompatibleRefiner(config: .init(endpoint: endpoint, model: "gemini-3.1-flash-lite", apiKey: key, timeout: 90, style: style))
+    let refiner = OpenAICompatibleRefiner(config: .init(endpoint: endpoint, model: gateModelName(), apiKey: key, timeout: 90, style: style))
 
     print("스타일: \(style)  ·  \(times)회")
     print("원문: \(input)")
@@ -240,4 +244,10 @@ func runRefineTry(_ input: String, style: RefinementStyle, times: Int) async {
     }
     print(String(repeating: "─", count: 76))
     print("목록화: \(listed)/\(times)회")
+}
+
+/// Model under test: `HWHISPER_GATE_MODEL` if set, else the shipped Gemini default.
+func gateModelName() -> String {
+    if let m = ProcessInfo.processInfo.environment["HWHISPER_GATE_MODEL"], !m.isEmpty { return m }
+    return RefinerProvider.gemini.defaultModel
 }
