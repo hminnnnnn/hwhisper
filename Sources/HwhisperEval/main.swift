@@ -459,6 +459,14 @@ if arguments.contains("--refine-failover-test") {
 if arguments.contains("--refine-failover-live") {
     await runFailoverLive()
 }
+if let i = arguments.firstIndex(of: "--refine-batch") {
+    guard i + 4 < arguments.count else {
+        print("usage: HwhisperEval --refine-batch <in.json> <out.json> <model> <polish|structure>")
+        exit(1)
+    }
+    let style: RefinementStyle = arguments[i + 4] == "polish" ? .polish : .structure
+    await runRefineBatch(inPath: arguments[i + 1], outPath: arguments[i + 2], model: arguments[i + 3], style: style)
+}
 if arguments.contains("--refine-suite") {
     await runRefineSuite()  // exits 0 (100% coverage) or non-zero — release gate
 }

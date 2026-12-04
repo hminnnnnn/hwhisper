@@ -39,13 +39,61 @@ enum RefinementSettings {
     }
 
     /// Model name for the current provider; falls back to that provider's
-    /// preset default until the user explicitly edits the field.
+    /// preset default until the user explicitly picks one. Stored PER
+    /// PROVIDER: a single shared key meant switching Gemini → OpenAI kept
+    /// sending "gemini-3.1-flash-lite" to OpenAI (an instant 404).
     static var model: String {
-        get {
-            let stored = UserDefaults.standard.string(forKey: modelKey)
-            return (stored?.isEmpty == false) ? stored! : provider.defaultModel
+        get { model(for: provider) }
+        set { UserDefaults.standard.set(newValue, forKey: modelKey(for: provider)) }
+    }
+
+    static func model(for provider: RefinerProvider) -> String {
+        migrateLegacyModelIfNeeded()
+        let stored = UserDefaults.standard.string(forKey: modelKey(for: provider))
+        guard let stored, !stored.isEmpty, !retiredModels.contains(stored),
+              !belongsToAnotherProvider(stored, provider: provider) else {
+            return provider.defaultModel
         }
-        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+        return stored
+    }
+
+    /// The provider a model name obviously belongs to, by naming convention.
+    /// nil for names that don't identify one (Groq/Ollama/custom models).
+    private static func owner(of model: String) -> RefinerProvider? {
+        if model.hasPrefix("gemini-") { return .gemini }
+        if model.hasPrefix("gpt-") { return .openai }
+        return nil
+    }
+
+    /// A Gemini name saved under OpenAI (or the reverse) is a leftover, never a
+    /// choice — sending it is an instant 404 (seen in the v0.2.21 E2E run).
+    private static func belongsToAnotherProvider(_ model: String, provider: RefinerProvider) -> Bool {
+        guard let owner = owner(of: model) else { return false }
+        return owner != provider && (provider == .gemini || provider == .openai)
+    }
+
+    /// Models the app no longer uses. A saved selection of one falls back to
+    /// the provider default instead of being sent (gemini-3.1-flash-lite:
+    /// retired 2026-12-04 — hours of 503s and unstable output, shutdown due).
+    private static let retiredModels: Set<String> = ["gemini-3.1-flash-lite", "gemini-2.5-flash"]
+
+    private static func modelKey(for provider: RefinerProvider) -> String {
+        "\(modelKey).\(provider.rawValue)"
+    }
+
+    /// One-time move of the old shared `refinementModel` value onto the
+    /// provider that was selected when it was written.
+    private static func migrateLegacyModelIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard let legacy = defaults.string(forKey: modelKey) else { return }
+        // Move the value to the provider it names, not whichever provider
+        // happens to be selected at first launch (the v0.2.21 E2E run copied
+        // "gemini-3.5-flash-lite" onto OpenAI that way).
+        let target = owner(of: legacy) ?? provider
+        if !legacy.isEmpty, defaults.string(forKey: modelKey(for: target)) == nil {
+            defaults.set(legacy, forKey: modelKey(for: target))
+        }
+        defaults.removeObject(forKey: modelKey)
     }
 
     /// Only consulted when `provider == .custom`.

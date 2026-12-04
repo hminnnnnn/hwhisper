@@ -59,7 +59,7 @@ func run() async {
     // ── S1: 실 Gemini 정상 정제 + 같은 refiner 재사용(세션 재사용 경로) ──
     do {
         let refiner = OpenAICompatibleRefiner(config: .init(
-            endpoint: gemini, model: "gemini-3.1-flash-lite", apiKey: key, timeout: 20, style: .polish))
+            endpoint: gemini, model: "gemini-3.5-flash-lite", apiKey: key, timeout: 20, style: .polish))
         let t0 = Date()
         let out1 = try await refiner.refine("어 음 이거는 그 연결 테스트 문장인데요 어 필러가 좀 있어요.", context: RefinementContext())
         let d1 = -t0.timeIntervalSinceNow

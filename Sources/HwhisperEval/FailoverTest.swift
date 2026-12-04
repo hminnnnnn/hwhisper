@@ -135,34 +135,46 @@ func runFailoverTest() async {
     exit(passed == total ? 0 : 1)
 }
 
-/// `--refine-failover-live`: one real-API pass of the same policy. The chosen
-/// model is a name that doesn't exist, so Gemini answers a real 404 and the
-/// policy must land on the first failover model. Uses 1–2 requests.
+/// `--refine-failover-live`: one real-API pass of the same policy across
+/// providers. The chosen model is a Gemini name that doesn't exist, so Gemini
+/// answers a real 404 and the policy must land on the first entry of
+/// `RefinerProvider.failoverChain` whose provider has a key (OpenAI when
+/// credentials.json has one) — exercising the OpenAI request dialect for real.
 func runFailoverLive() async {
     let credURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Hwhisper/credentials.json")
     guard let data = try? Data(contentsOf: credURL),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-          let key = obj["gemini"], !key.isEmpty else {
+          let keys = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+          let geminiKey = keys["gemini"], !geminiKey.isEmpty else {
         print("credentials.json 에 gemini 키가 없습니다"); exit(2)
     }
-    let provider = RefinerProvider.gemini
-    let endpoint = URL(string: provider.defaultEndpoint)!
-    let missing = "gemini-does-not-exist"
-    let config = OpenAICompatibleRefinerConfig(endpoint: endpoint, model: missing, apiKey: key, timeout: 20, style: .polish)
+    let missing = RefinerTarget(provider: .gemini, model: "gemini-does-not-exist")
+    var targets = [missing.label: missing]
+    var candidates = [missing.label]
+    for t in RefinerProvider.failoverChain where keys[t.provider.rawValue]?.isEmpty == false {
+        targets[t.label] = t; candidates.append(t.label)
+    }
     let input = "음 그러니까 내일 회의는 어 세 시에 하는 걸로 하자"
     let failover = RefinementFailover(
-        candidates: [missing] + provider.failoverModels,
+        candidates: candidates,
         stallTimeout: RefinementFailover.stallTimeout(forCharacters: input.count, fullTimeout: 20),
         fullTimeout: 20
     )
     let start = Date()
+    let frozenTargets = targets
     let outcome = await failover.run(
-        refine: { model in try await OpenAICompatibleRefiner(config: config.with(model: model)).refine(input, context: .init()) },
+        refine: { label in
+            let t = frozenTargets[label]!
+            let config = OpenAICompatibleRefinerConfig(
+                endpoint: URL(string: t.provider.defaultEndpoint)!, model: t.model,
+                apiKey: keys[t.provider.rawValue], timeout: 20, style: .polish, dialect: t.provider.requestDialect)
+            return try await OpenAICompatibleRefiner(config: config).refine(input, context: .init())
+        },
         log: { print("  log: \($0)") }
     )
     let t = String(format: "%.2f", Date().timeIntervalSince(start))
-    let ok = outcome.refined != nil && outcome.model == provider.failoverModels[0]
-    print("\(ok ? "✅" : "❌") 없는 모델 → \(outcome.model) (시도 \(outcome.attempts)회, \(t)s), 출력 \(outcome.refined?.count ?? 0)자")
+    let expected = candidates.count > 1 ? candidates[1] : "(대체 없음)"
+    let ok = outcome.refined != nil && outcome.model == expected
+    print("\(ok ? "✅" : "❌") 없는 모델 → \(outcome.model) (기대 \(expected), 시도 \(outcome.attempts)회, \(t)s), 출력 \(outcome.refined?.count ?? 0)자")
     exit(ok ? 0 : 1)
 }

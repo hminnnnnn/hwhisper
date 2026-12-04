@@ -15,7 +15,7 @@ START_ROWS=$(sqlite3 "$DB" "SELECT COUNT(*) FROM history;")
   --test-pipeline "$WAV" \
   -refinementEnabled YES \
   -refinementProvider gemini \
-  -refinementModel gemini-3.1-flash-lite \
+  -refinementModel.gemini gemini-3.5-flash-lite \
   -refinementStyle structure \
   -onboardingCompleted YES \
   -hotkeyMode singleKeyRightCommand \

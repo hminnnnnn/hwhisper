@@ -274,6 +274,13 @@ struct SettingsView: View {
                             if provider == .gemini {
                                 Text("받아쓰기 정제엔 경량 flash 계열이 빠르고 무료 한도에 넉넉해, 기본값이 이 작업에 적합합니다.")
                                     .font(.caption).foregroundStyle(.secondary)
+                            } else if provider == .openai {
+                                Text(verbatim: "원문의 뜻과 말투를 가장 잘 지킨 모델입니다(실사용 받아쓰기 92건 비교). ChatGPT 구독의 API 크레딧이나 유료 키를 씁니다.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if provider.allowsCrossProviderFailover {
+                                Text(verbatim: "정제에 실패하면 키가 등록된 다른 클라우드 공급자로 자동 전환합니다. 받아쓴 글이 그 공급자에게도 전송될 수 있습니다.")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

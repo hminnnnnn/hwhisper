@@ -1372,6 +1372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             apiKey: apiKey.isEmpty ? nil : apiKey,
             timeout: timeout,
             style: style,
+            dialect: provider.requestDialect,
             // Core has no logger; wire chunk-level degradation (e.g. "2/5
             // chunks fell back to raw") into the app log so partial failures
             // stay diagnosable (they used to vanish behind "refinement
@@ -1402,19 +1403,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // rotate through the provider's failover models, a stalled call is cut
         // early while another model is left, and the whole loop shares one
         // wall-clock budget — policy and rationale in `RefinementFailover`.
+        // Retries can move across providers (2026-12-03 study): the chosen
+        // model first, then `RefinerProvider.failoverChain` entries whose
+        // provider has a saved key. Local/custom endpoints never leave for a
+        // cloud provider (`allowsCrossProviderFailover`).
+        let primary = RefinerTarget(provider: provider, model: model)
+        var targets: [String: (target: RefinerTarget, endpoint: URL, apiKey: String?)] = [
+            primary.label: (primary, endpointURL, apiKey.isEmpty ? nil : apiKey)
+        ]
+        var candidates = [primary.label]
+        if provider.allowsCrossProviderFailover {
+            for next in RefinerProvider.failoverChain where next != primary && targets[next.label] == nil {
+                guard let url = URL(string: next.provider.defaultEndpoint),
+                      let key = next.provider == provider ? apiKey : await fetchAPIKey(for: next.provider),
+                      !key.isEmpty else { continue }
+                targets[next.label] = (next, url, key)
+                candidates.append(next.label)
+            }
+        }
+        let attemptTargets = targets
         let failover = RefinementFailover(
-            candidates: [model] + provider.failoverModels.filter { $0 != model },
+            candidates: candidates,
             stallTimeout: RefinementFailover.stallTimeout(forCharacters: rawText.count, fullTimeout: effectiveTimeout),
             fullTimeout: effectiveTimeout
         )
         let outcome = await failover.run(
-            refine: { attemptModel in
-                let attemptRefiner = attemptModel == model
+            refine: { label in
+                guard let entry = attemptTargets[label] else { throw TextRefinerError.unavailable }
+                let attemptRefiner = label == primary.label
                     ? refiner
-                    : OpenAICompatibleRefiner(config: config.with(model: attemptModel))
+                    : OpenAICompatibleRefiner(config: OpenAICompatibleRefinerConfig(
+                        endpoint: entry.endpoint,
+                        model: entry.target.model,
+                        apiKey: entry.apiKey,
+                        timeout: config.timeout,
+                        style: config.style,
+                        dialect: entry.target.provider.requestDialect,
+                        diagnosticLog: config.diagnosticLog
+                    ))
                 return try await attemptRefiner.refine(rawText, context: context)
             },
-            log: { HwhisperLog.log("\($0) [provider=\(provider.rawValue)]") },
+            log: { HwhisperLog.log($0) },
             onRetry: { [weak self] next in
                 Task { @MainActor in
                     self?.showProcessingUI { self?.recordingIndicator.showRefiningSlow("정제 재시도 중… (\(next)/\(failover.maxAttempts))") }
@@ -1422,13 +1451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         let refined = outcome.refined
-        let usedModel = outcome.model
+        let usedLabel = outcome.model
         slowNotice.cancel()
 
         if let refined {
             let elapsed = Date().timeIntervalSince(start)
-            let failoverNote = usedModel == model ? "" : ", failover from \(model)"
-            HwhisperLog.log("refinement succeeded (provider=\(provider.rawValue), model=\(usedModel)\(failoverNote), elapsed=\(String(format: "%.2f", elapsed))s)")
+            let used = targets[usedLabel]?.target ?? primary
+            let failoverNote = usedLabel == primary.label ? "" : ", failover from \(primary.label)"
+            HwhisperLog.log("refinement succeeded (provider=\(used.provider.rawValue), model=\(used.model)\(failoverNote), elapsed=\(String(format: "%.2f", elapsed))s)")
             await insertAndReport(text: refined, snapshot: snapshot, rawText: rawText, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
         } else {
             await insertAndReport(text: rawText, snapshot: snapshot, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
