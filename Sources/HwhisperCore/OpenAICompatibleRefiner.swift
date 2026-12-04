@@ -38,7 +38,12 @@ public enum RefinerProvider: String, Sendable, CaseIterable {
         // for hours (503), unstable outputs after recovery, and slated for
         // shutdown. Stored 3.1 selections migrate here (RefinementSettings).
         case .gemini: "gemini-3.5-flash-lite"
-        case .openai: "gpt-5.4-mini"
+        // gpt-6.1-terra since 2026-12-04: gpt-5.4-mini kept meaning best but
+        // barely cleaned (judge "정리" 3.1/5, real use: punctuation only, a
+        // 1,466-char ramble dumped into a single "1." item). terra scored 4.7
+        // on cleanup with the same judge-flagged meaning count (0-1/92), at
+        // 4-15s — timeouts and the progress pill follow `RefinementLatency`.
+        case .openai: "gpt-6.1-terra"
         case .groq: "llama-3.3-70b-versatile"
         case .ollama: "qwen2.5:3b"
         case .custom: ""
@@ -67,6 +72,7 @@ public enum RefinerProvider: String, Sendable, CaseIterable {
     /// dropped entirely (35% failures on 2026-12-03, then hours of 503s). Entries whose
     /// provider has no saved key are skipped by the caller.
     public static let failoverChain: [RefinerTarget] = [
+        RefinerTarget(provider: .openai, model: "gpt-6.1-terra"),
         RefinerTarget(provider: .openai, model: "gpt-5.4-mini"),
         RefinerTarget(provider: .gemini, model: "gemini-3.5-flash-lite"),
     ]
@@ -102,7 +108,8 @@ public enum RefinerProvider: String, Sendable, CaseIterable {
             ("gemini-3-flash-preview", ["프리뷰", "느림"]),
         ]
         case .openai: [
-            ("gpt-5.4-mini", ["권장", "원문 충실", "빠름"]),
+            ("gpt-6.1-terra", ["권장", "정리·목록화 우수", "4~15초"]),
+            ("gpt-5.4-mini", ["빠름", "원문 그대로에 가까움"]),
         ]
         case .groq: [
             ("llama-3.3-70b-versatile", ["고품질", "범용"]),

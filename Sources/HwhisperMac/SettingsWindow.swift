@@ -275,7 +275,7 @@ struct SettingsView: View {
                                 Text("받아쓰기 정제엔 경량 flash 계열이 빠르고 무료 한도에 넉넉해, 기본값이 이 작업에 적합합니다.")
                                     .font(.caption).foregroundStyle(.secondary)
                             } else if provider == .openai {
-                                Text(verbatim: "원문의 뜻과 말투를 가장 잘 지킨 모델입니다(실사용 받아쓰기 92건 비교). ChatGPT 구독의 API 크레딧이나 유료 키를 씁니다.")
+                                Text(verbatim: "gpt-6.1-terra는 필러를 지우고 목록·단락으로 확실히 정리하면서 말투와 내용을 지킵니다(실사용 받아쓰기 92건 비교). 대신 4~15초가 걸려, 정리하는 동안 진행 상황을 보여 줍니다. ChatGPT 구독의 API 크레딧이나 유료 키를 씁니다.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if provider.allowsCrossProviderFailover {
@@ -422,11 +422,13 @@ struct SettingsView: View {
         }
         let config = OpenAICompatibleRefinerConfig(
             endpoint: url, model: model,
-            apiKey: apiKey.isEmpty ? nil : apiKey, timeout: 12, style: .polish,
+            apiKey: apiKey.isEmpty ? nil : apiKey, timeout: 30, style: .polish,
             dialect: provider.requestDialect
         )
         do {
-            _ = try await withSettingsTimeout(12) {
+            // 30s: the slow-but-thorough models (gpt-6.1-terra ~4s even for
+            // one sentence) shouldn't fail a connection test on time alone.
+            _ = try await withSettingsTimeout(30) {
                 try await OpenAICompatibleRefiner(config: config).refine("연결 테스트입니다.", context: RefinementContext())
             }
             connTestState = .success

@@ -307,7 +307,7 @@ private struct OnboardingRefinementPage: View {
     @State private var choice: OnboardingRefinementChoice = RefinementSettings.isEnabled
         ? (RefinementSettings.provider == .ollama ? .ollama : .apiKey)
         : .off
-    @State private var provider: RefinerProvider = RefinementSettings.provider == .groq ? .groq : .gemini
+    @State private var provider: RefinerProvider = [.groq, .openai].contains(RefinementSettings.provider) ? RefinementSettings.provider : .gemini
     @State private var apiKey = ""
     @State private var testState: OnboardingConnectionTestState = .idle
     @State private var ollamaDetected = false
@@ -369,6 +369,7 @@ private struct OnboardingRefinementPage: View {
 
                     Picker("프로바이더:", selection: $provider) {
                         Text("Gemini (무료 티어)").tag(RefinerProvider.gemini)
+                        Text("OpenAI").tag(RefinerProvider.openai)
                         Text("Groq (무료 티어)").tag(RefinerProvider.groq)
                     }
                     .pickerStyle(.segmented)
@@ -512,18 +513,25 @@ private struct OnboardingRefinementPage: View {
     private var providerKeyURL: URL {
         switch provider {
         case .groq: URL(string: "https://console.groq.com/keys")!
+        case .openai: URL(string: "https://platform.openai.com/api-keys")!
         default: URL(string: "https://aistudio.google.com/apikey")!
         }
     }
 
     private var providerLinkTitle: String {
-        provider == .groq ? "Groq에서 무료 키 발급받기 →" : "Google AI Studio에서 무료 키 발급받기 →"
+        switch provider {
+        case .groq: "Groq에서 무료 키 발급받기 →"
+        case .openai: "OpenAI 콘솔에서 키 발급받기 →"
+        default: "Google AI Studio에서 무료 키 발급받기 →"
+        }
     }
 
     private var providerGuideSteps: String {
-        provider == .groq
-            ? "1) 위 링크에서 Groq 계정으로 로그인  2) API Keys에서 새 키 생성  3) 아래에 붙여넣기"
-            : "1) 위 링크에서 Google 계정으로 로그인  2) \"Create API key\" 클릭  3) 생성된 키를 아래에 붙여넣기"
+        switch provider {
+        case .groq: "1) 위 링크에서 Groq 계정으로 로그인  2) API Keys에서 새 키 생성  3) 아래에 붙여넣기"
+        case .openai: "1) 위 링크에서 OpenAI 계정으로 로그인  2) \"Create new secret key\" 클릭  3) 생성된 키를 아래에 붙여넣기 (ChatGPT 구독의 API 크레딧이 있으면 그 안에서 쓰입니다)"
+        default: "1) 위 링크에서 Google 계정으로 로그인  2) \"Create API key\" 클릭  3) 생성된 키를 아래에 붙여넣기"
+        }
     }
 
     // MARK: Probes
@@ -580,12 +588,12 @@ private struct OnboardingRefinementPage: View {
                 endpoint: endpointURL,
                 model: model,
                 apiKey: key.isEmpty ? nil : key,
-                timeout: 10,
+                timeout: 30,
                 style: .polish,
                 dialect: provider.requestDialect
             )
             let refiner = OpenAICompatibleRefiner(config: config)
-            _ = try await withOnboardingTimeout(10) {
+            _ = try await withOnboardingTimeout(30) {
                 try await refiner.refine("연결 테스트입니다.", context: RefinementContext())
             }
             testState = .success("연결 성공")

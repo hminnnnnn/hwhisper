@@ -132,6 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Hwhisper/usage.sqlite3")
     )
     private let usageTally = RefinementUsageTally()
+    /// Transport-level ceiling for every refiner's URLSession; the per-attempt
+    /// bound (RefinementLatency) is what actually cuts a hung call.
+    static let refinerTransportTimeout: TimeInterval = 120
     var usagePreviewWindow: NSWindow?
     /// Personal dictionary (§3 N-3 triple defense) — read fresh from the
     /// shared actor at each dictation so UI edits apply to the very next
@@ -482,8 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Test-only: renders the "refinement is taking a while" pill (the >4s
         // slow-progress notice) without a real slow refine.
         if arguments.contains("--test-refining-slow") {
-            recordingIndicator.showRefining()
-            recordingIndicator.showRefiningSlow("입력이 많아 시간이 소요되고 있어요")
+            // Long terra-sized refine: phrases rotate, seconds tick, bar fills.
+            recordingIndicator.showRefining(expectedSeconds: 12, structured: true)
         }
         // Test-only: renders the listening pill in its guided-duration final
         // window (the "N초 후 음성 입력이 종료됩니다" countdown notice) so the
@@ -1389,10 +1392,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        showProcessingUI { recordingIndicator.showRefining() }
         let timeout = RefinementSettings.timeout
         let model = RefinementSettings.model
         let style = RefinementSettings.refinementStyle
+        let expectedSeconds = RefinementLatency.expectedSeconds(model: model, characters: rawText.count)
+        showProcessingUI { recordingIndicator.showRefining(expectedSeconds: expectedSeconds, structured: style == .structure) }
         // Only protect terms that actually appear in this transcript — a
         // term absent from the input, if listed as "keep this term", makes the
         // LLM inject it into the output as a salient entity (observed live:
@@ -1417,7 +1421,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endpoint: endpointURL,
             model: model,
             apiKey: apiKey.isEmpty ? nil : apiKey,
-            timeout: timeout,
+            // Transport ceiling only. Per-attempt bounds come from
+            // `RefinementLatency` via the failover loop below; a fixed value
+            // here keeps the cached refiner (and its connection) reusable.
+            timeout: Self.refinerTransportTimeout,
             style: style,
             dialect: provider.requestDialect,
             // Core has no logger; wire chunk-level degradation (e.g. "2/5
@@ -1433,17 +1440,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // bound that many timeouts so a legitimately long refine isn't killed.
         let chunkCount = OpenAICompatibleRefiner.chunkCount(for: rawText)
         let rounds = max(1, Int(ceil(Double(chunkCount) / Double(OpenAICompatibleRefiner.chunkConcurrency))))
-        let effectiveTimeout = min(45, timeout * Double(rounds))
-
-        // Slow-progress notice: if refinement is still running after 6s, tell the
-        // user it's taking a while so the "다듬는 중…" pill doesn't look stuck
-        // (user request). Wording avoids "느려요" (devalues the service) —
-        // frames it as a lot of input taking time. Cancelled when refine resolves.
-        let slowNotice = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard let self, !self.isCapturing else { return }
-            self.recordingIndicator.showRefiningSlow("입력이 많아 시간이 소요되고 있어요")
+        // Per-attempt bounds scale with the model's measured speed and the
+        // input length (2026-12-04: a 1,466-char gpt-6.1-terra refine takes
+        // ~11-15s, past the old fixed 20s/stall-18s bounds tuned on Gemini
+        // lite). The stored Settings timeout stays as a floor. Progress is
+        // shown by the indicator itself (`showRefining(expectedSeconds:)`),
+        // replacing the old fixed "입력이 많아…" notice at 6s.
+        let charsPerRound = max(1, rawText.count / max(1, chunkCount))
+        func attemptBounds(_ t: RefinerTarget) -> (stall: TimeInterval, full: TimeInterval) {
+            let b = RefinementLatency.bounds(model: t.model, characters: charsPerRound, floor: timeout)
+            let r = Double(rounds)
+            return (min(Self.refinerTransportTimeout, b.stall * r), min(Self.refinerTransportTimeout, b.full * r))
         }
+        let effectiveTimeout = attemptBounds(RefinerTarget(provider: provider, model: model)).full
 
         // Auto-retry up to 3 times on any failure/timeout before falling back to
         // raw, so the user only has to register a key — transient errors, rate
@@ -1470,10 +1479,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let attemptTargets = targets
+        let candidateOrder = candidates
+        var perCandidate: [String: (stall: TimeInterval, full: TimeInterval)] = [:]
+        for (label, entry) in targets { perCandidate[label] = attemptBounds(entry.target) }
         let failover = RefinementFailover(
             candidates: candidates,
+            // Room for the primary's full bound plus a fallback attempt.
+            overallBudget: min(180, effectiveTimeout + 30),
             stallTimeout: RefinementFailover.stallTimeout(forCharacters: rawText.count, fullTimeout: effectiveTimeout),
-            fullTimeout: effectiveTimeout
+            fullTimeout: effectiveTimeout,
+            perCandidateTimeouts: perCandidate
         )
         let outcome = await failover.run(
             refine: { label in
@@ -1494,14 +1509,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             log: { HwhisperLog.log($0) },
             onRetry: { [weak self] next in
+                let nextLabel = candidateOrder[(next - 1) % candidateOrder.count]
+                let nextExpected = attemptTargets[nextLabel].map {
+                    RefinementLatency.expectedSeconds(model: $0.target.model, characters: rawText.count)
+                } ?? expectedSeconds
                 Task { @MainActor in
-                    self?.showProcessingUI { self?.recordingIndicator.showRefiningSlow("정제 재시도 중… (\(next)/\(failover.maxAttempts))") }
+                    self?.showProcessingUI {
+                        self?.recordingIndicator.showRefiningRetry(attempt: next, of: failover.maxAttempts, expectedSeconds: nextExpected)
+                    }
                 }
             }
         )
         let refined = outcome.refined
         let usedLabel = outcome.model
-        slowNotice.cancel()
         recordUsage(
             target: targets[usedLabel]?.target ?? primary,
             succeeded: refined != nil,

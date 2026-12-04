@@ -217,7 +217,7 @@ hwhisper는 마이크 입력과 다른 앱에 텍스트를 입력하기 위한 �
 1. **정제 사용** 토글을 켭니다.
 2. **정제 강도**를 고릅니다 — **다듬기**(필러 제거, 문장부호/띄어쓰기 교정만) 또는 **구조화**(다듬기에 더해 나열형 내용은 번호 목록으로, 서로 다른 주제는 단락으로 재구성).
 3. **프로바이더**를 고릅니다. 하나의 OpenAI 호환 chat-completions 클라이언트로 아래 네 가지를 모두 지원합니다.
-   - **Gemini** — 무료 API 키 발급: https://aistudio.google.com/apikey (기본 모델: `gemini-3.5-flash-lite`. OpenAI 키가 있으면 `gpt-5.4-mini`를 권장 — 원문을 가장 충실히 지킴)
+   - **Gemini** — 무료 API 키 발급: https://aistudio.google.com/apikey (기본 모델: `gemini-3.5-flash-lite`. OpenAI 키가 있으면 `gpt-6.1-terra`를 권장 — 필러를 지우고 목록·단락으로 확실히 정리하면서 말투와 내용을 지킴. 4~15초가 걸려 정리 중 진행 상황을 표시)
    - **Groq** — 무료 API 키 발급: https://console.groq.com/keys (기본 모델: `llama-3.3-70b-versatile`)
    - **Ollama (로컬)** — API 키 불필요, 완전히 오프라인으로 동작 (기본 모델: `qwen2.5:3b`). 아래 "Ollama 로컬 사용법" 참고.
    - **커스텀** — 임의의 OpenAI 호환 `/chat/completions` 엔드포인트 URL을 직접 입력.

@@ -190,7 +190,8 @@ func runRefineSuite() async {
     // 31-case run reported 52% with no quality signal at all (2026-10-15).
     // Calls are now paced under the RPM cap, and a failed call is retried
     // with backoff before it may count as a vote.
-    let minCallSpacing: TimeInterval = 60.0 / 14.0
+    // Only Gemini's free tier needs pacing (15 RPM); OpenAI allows thousands.
+    let minCallSpacing: TimeInterval = gateProvider() == .gemini ? 60.0 / 14.0 : 0.2
     var lastCallAt = Date.distantPast
     func paced(_ c: SuiteCase) async -> String {
         for retry in 0..<4 {

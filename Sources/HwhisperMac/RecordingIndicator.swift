@@ -1,6 +1,70 @@
 import AppKit
 import SwiftUI
 
+/// Timing for the refining pill's live progress: when the current attempt
+/// started and how long a healthy call to that model usually takes
+/// (`RefinementLatency`).
+struct RefineProgress: Equatable {
+    let start: Date
+    let expected: TimeInterval
+    let structured: Bool
+}
+
+/// The refining pill's moving parts (2026-12-04: gpt-6.1-terra takes 4-15s,
+/// and a static "다듬는 중…" for that long read as stuck). Like Claude Code's
+/// rotating "-ing" words: a present-progressive phrase that changes every
+/// ~1.6s, the elapsed seconds, and a bar that fills toward the expected
+/// duration but never claims 100% before the result is actually in.
+struct RefiningProgressLabel: View {
+    let progress: RefineProgress
+
+    private var phrases: [String] {
+        var p = ["다듬는 중", "군더더기 덜어내는 중", "문장 매만지는 중", "쉼표·마침표 찍는 중"]
+        if progress.structured { p += ["목록으로 묶는 중", "단락 나누는 중"] }
+        p += ["말투 맞추는 중", "흐름 정돈하는 중", "마지막 손질 중"]
+        return p
+    }
+
+    /// Asymptotic fill: ~67% at the expected time, ~89% at twice it, capped
+    /// at 95% so a slow call never shows a full bar.
+    static func fraction(elapsed: TimeInterval, expected: TimeInterval) -> Double {
+        min(0.95, 1 - exp(-elapsed / max(0.5, expected * 0.9)))
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: progress.start, by: 0.25)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(progress.start))
+            let list = phrases
+            let phrase = list[Int(elapsed / 1.6) % list.count]
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(verbatim: phrase + "…")
+                        .font(.system(size: 14, weight: .semibold))
+                        .tracking(-0.2)
+                        .foregroundStyle(Brand.inkText.opacity(0.95))
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.3), value: phrase)
+                        .frame(width: 168, alignment: .leading)
+                    Text(verbatim: "\(Int(elapsed))초")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Brand.inkText.opacity(0.55))
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Brand.inkText.opacity(0.12))
+                        Capsule()
+                            .fill(Brand.accent)
+                            .frame(width: geo.size.width * Self.fraction(elapsed: elapsed, expected: progress.expected))
+                            .animation(.linear(duration: 0.25), value: elapsed)
+                    }
+                }
+                .frame(width: 210, height: 3)
+            }
+        }
+    }
+}
+
 /// What the floating recording indicator (below) is currently showing.
 enum RecordingIndicatorState: Equatable {
     case listening
@@ -83,6 +147,8 @@ private struct RecordingIndicatorView: View {
     /// the pill's final seconds (guided-duration UX). `nil` outside the warning
     /// window (the normal listening pill shows no timer).
     var remainingSeconds: Int? = nil
+    /// Live progress for `.refining` / `.refiningSlow`; nil shows the plain label.
+    var refineProgress: RefineProgress? = nil
 
     @State private var isPulsing = false
     @State private var successScale: CGFloat = 0.5
@@ -110,11 +176,15 @@ private struct RecordingIndicatorView: View {
                 .padding(.top, hasSecondLine ? 1 : 0)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 10) {
-                    Text(statusText)
-                        .font(.system(size: 14, weight: .semibold))
-                        .tracking(-0.2)
-                        .foregroundStyle(Brand.inkText.opacity(0.95))
-                        .fixedSize()
+                    if isRefining, let refineProgress {
+                        RefiningProgressLabel(progress: refineProgress)
+                    } else {
+                        Text(statusText)
+                            .font(.system(size: 14, weight: .semibold))
+                            .tracking(-0.2)
+                            .foregroundStyle(Brand.inkText.opacity(0.95))
+                            .fixedSize()
+                    }
                     if state == .listening {
                         waveformMeter
                         if let onCancel {
@@ -181,6 +251,13 @@ private struct RecordingIndicatorView: View {
         case .preparing(let message): message
         case .refiningSlow(let message): message
         default: nil
+        }
+    }
+
+    private var isRefining: Bool {
+        switch state {
+        case .refining, .refiningSlow: true
+        default: false
         }
     }
 
@@ -338,6 +415,7 @@ final class RecordingIndicatorController {
     /// True while a `hide()` fade is in flight. `present()` clears it so the
     /// fade's completion no longer `orderOut`s the (now re-shown) panel.
     private var hidePending = false
+    private var refineProgress: RefineProgress?
     /// Set by `AppDelegate`; invoked when the user clicks the inline X while
     /// listening. Cancels the recording regardless of how long it's been
     /// running (unlike the double-tap gesture, which only cancels within
@@ -347,7 +425,8 @@ final class RecordingIndicatorController {
     /// Single place the SwiftUI root view is built so every construction
     /// site (present/updateLevel/panel creation) carries the cancel handler.
     private func makeRootView() -> RecordingIndicatorView {
-        RecordingIndicatorView(state: state, level: level, onCancel: onCancel, remainingSeconds: remainingSeconds)
+        RecordingIndicatorView(state: state, level: level, onCancel: onCancel, remainingSeconds: remainingSeconds,
+                               refineProgress: refineProgress)
     }
 
     func showListening() {
@@ -397,7 +476,22 @@ final class RecordingIndicatorController {
     /// from `.transcribing` so "받아쓰기 중" and "다듬는 중" read as
     /// different stages of the pipeline.
     func showRefining() {
+        showRefining(expectedSeconds: 3, structured: false)
+    }
+
+    /// Starts the live progress (rotating phrase, elapsed seconds, bar) for a
+    /// refinement expected to take `expectedSeconds`.
+    func showRefining(expectedSeconds: TimeInterval, structured: Bool) {
+        refineProgress = RefineProgress(start: Date(), expected: expectedSeconds, structured: structured)
         present(.refining)
+    }
+
+    /// A failover attempt started on another model: restart the progress for
+    /// its expected time and say so on the second line.
+    func showRefiningRetry(attempt: Int, of total: Int, expectedSeconds: TimeInterval) {
+        refineProgress = RefineProgress(start: Date(), expected: expectedSeconds,
+                                        structured: refineProgress?.structured ?? false)
+        present(.refiningSlow("다른 모델로 이어서 다듬는 중 (\(attempt)/\(total))"))
     }
 
     /// Refinement is running past the "taking a while" threshold — keep the
@@ -405,6 +499,7 @@ final class RecordingIndicatorController {
     /// (not stuck) and why. Only swaps in if we're still on a refining state.
     func showRefiningSlow(_ message: String) {
         guard state == .refining || isRefiningSlow else { return }
+        if refineProgress == nil { refineProgress = RefineProgress(start: Date(), expected: 3, structured: false) }
         present(.refiningSlow(message))
     }
 

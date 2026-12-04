@@ -51,6 +51,11 @@ public struct RefinementFailover: Sendable {
     public let fullTimeout: TimeInterval
     /// Pause before re-hitting the SAME model (no failover available).
     public let sameModelBackoff: TimeInterval
+    /// Per-candidate (stall, full) bounds, overriding the two above — models
+    /// differ ~5× in speed (gpt-6.1-terra ~15s on 1,500 chars vs ~3s for the
+    /// lite/mini models), so one shared bound either kills the slow model's
+    /// healthy calls or waits far too long on a fast model that hung.
+    public let perCandidateTimeouts: [String: (stall: TimeInterval, full: TimeInterval)]
 
     public init(
         candidates: [String],
@@ -58,7 +63,8 @@ public struct RefinementFailover: Sendable {
         overallBudget: TimeInterval = 45,
         stallTimeout: TimeInterval,
         fullTimeout: TimeInterval,
-        sameModelBackoff: TimeInterval = 1.5
+        sameModelBackoff: TimeInterval = 1.5,
+        perCandidateTimeouts: [String: (stall: TimeInterval, full: TimeInterval)] = [:]
     ) {
         precondition(!candidates.isEmpty, "at least the chosen model")
         self.candidates = candidates
@@ -67,6 +73,7 @@ public struct RefinementFailover: Sendable {
         self.stallTimeout = stallTimeout
         self.fullTimeout = fullTimeout
         self.sameModelBackoff = sameModelBackoff
+        self.perCandidateTimeouts = perCandidateTimeouts
     }
 
     /// Stall bound scaled to input length: 8s + 1s per 150 chars, never above
@@ -100,7 +107,9 @@ public struct RefinementFailover: Sendable {
             let model = candidates[(attempt - 1) % candidates.count]
             lastModel = model
             let isLast = attempt == maxAttempts
-            let bound = (candidates.count > 1 && !isLast) ? stallTimeout : fullTimeout
+            let stall = perCandidateTimeouts[model]?.stall ?? stallTimeout
+            let full = perCandidateTimeouts[model]?.full ?? fullTimeout
+            let bound = (candidates.count > 1 && !isLast) ? stall : full
             do {
                 let refined = try await withRefinementTimeout(min(bound, max(2, remaining))) {
                     try await refine(model)
@@ -124,5 +133,34 @@ public struct RefinementFailover: Sendable {
             }
         }
         return Outcome(refined: nil, model: lastModel, attempts: maxAttempts)
+    }
+}
+
+/// How long a healthy refinement takes, per model, by input length — fitted
+/// to the 2026-12-03 measurements (92 real-shaped cases, sequential calls).
+/// Timeouts and the progress indicator are derived from this instead of one
+/// fixed number tuned for the Gemini lite models.
+public enum RefinementLatency {
+    /// Median seconds for a healthy call.
+    public static func expectedSeconds(model: String, characters: Int) -> TimeInterval {
+        let n = Double(characters)
+        switch model {
+        // gpt-6.1-terra: <60 chars ~4.0s, 500-999 ~9.1s, 1000+ ~14.6s.
+        case let m where m.hasPrefix("gpt-6.1-terra"): return 4 + n * 0.0075
+        // gpt-5.4-mini / Gemini lite: ~0.8s short, ~2.7s at 1,500 chars.
+        case let m where m.hasPrefix("gpt-5.4-mini") || m.contains("flash-lite"): return 1 + n * 0.0015
+        default: return 3 + n / 150
+        }
+    }
+
+    /// (stall, full) bounds for one attempt: a call quiet for twice its
+    /// expected time is presumed hung when another model is left to try; the
+    /// last attempt gets three times expected. `floor` is the user-facing
+    /// minimum (Settings' stored timeout).
+    public static func bounds(model: String, characters: Int, floor: TimeInterval) -> (stall: TimeInterval, full: TimeInterval) {
+        let expected = expectedSeconds(model: model, characters: characters)
+        let full = max(floor, expected * 3 + 5)
+        let stall = min(full, max(8, expected * 2 + 4))
+        return (stall, full)
     }
 }
