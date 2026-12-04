@@ -581,7 +581,8 @@ private struct OnboardingRefinementPage: View {
                 model: model,
                 apiKey: key.isEmpty ? nil : key,
                 timeout: 10,
-                style: .polish
+                style: .polish,
+                dialect: provider.requestDialect
             )
             let refiner = OpenAICompatibleRefiner(config: config)
             _ = try await withOnboardingTimeout(10) {

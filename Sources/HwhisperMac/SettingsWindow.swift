@@ -412,7 +412,8 @@ struct SettingsView: View {
         }
         let config = OpenAICompatibleRefinerConfig(
             endpoint: url, model: model,
-            apiKey: apiKey.isEmpty ? nil : apiKey, timeout: 12, style: .polish
+            apiKey: apiKey.isEmpty ? nil : apiKey, timeout: 12, style: .polish,
+            dialect: provider.requestDialect
         )
         do {
             _ = try await withSettingsTimeout(12) {

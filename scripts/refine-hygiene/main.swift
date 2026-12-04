@@ -38,7 +38,7 @@ func run() async {
     // ── S3: URLError 키 유출 방지 (DNS 실패 유도, 실 키 불필요) ──────────
     do {
         let badURL = URL(string: "https://hwhisper-nonexistent-host-zz.invalid/v1/chat/completions?key=FAKESECRET123")!
-        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: badURL, model: "m", apiKey: "k", timeout: 10))
+        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: badURL, model: "m", apiKey: "k", timeout: 10, dialect: .classic))
         do {
             _ = try await refiner.refine("테스트 문장입니다.", context: RefinementContext())
             check("S3 URLError 경로 도달", false, detail: "요청이 성공해버림(?)")
@@ -59,7 +59,7 @@ func run() async {
     // ── S1: 실 Gemini 정상 정제 + 같은 refiner 재사용(세션 재사용 경로) ──
     do {
         let refiner = OpenAICompatibleRefiner(config: .init(
-            endpoint: gemini, model: "gemini-3.5-flash-lite", apiKey: key, timeout: 20, style: .polish))
+            endpoint: gemini, model: "gemini-3.5-flash-lite", apiKey: key, timeout: 20, style: .polish, dialect: .classic))
         let t0 = Date()
         let out1 = try await refiner.refine("어 음 이거는 그 연결 테스트 문장인데요 어 필러가 좀 있어요.", context: RefinementContext())
         let d1 = -t0.timeIntervalSinceNow
@@ -77,7 +77,7 @@ func run() async {
     // ── S2: 실 Gemini 404 (없는 모델) — 본문 미유출 + 봉투 요약 ─────────
     do {
         let refiner = OpenAICompatibleRefiner(config: .init(
-            endpoint: gemini, model: "hwhisper-nonexistent-model-zz", apiKey: key, timeout: 20))
+            endpoint: gemini, model: "hwhisper-nonexistent-model-zz", apiKey: key, timeout: 20, dialect: .classic))
         _ = try await refiner.refine("사영이일이삼 검증 문장.", context: RefinementContext())
         check("S2 404 도달", false, detail: "성공해버림(?)")
     } catch {
@@ -93,7 +93,7 @@ func run() async {
 
     // S5: 422 에코 서버 — 전사·센티널이 에러 문자열에 절대 실리면 안 됨
     do {
-        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: stub, model: "echo-422", apiKey: "k", timeout: 10))
+        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: stub, model: "echo-422", apiKey: "k", timeout: 10, dialect: .classic))
         _ = try await refiner.refine("절대유출금지구팔칠육 이라는 문장.", context: RefinementContext())
         check("S5 422 도달", false, detail: "성공해버림(?)")
     } catch {
@@ -105,7 +105,7 @@ func run() async {
 
     // S6: OpenAI 봉투형 404 → code+message(120자 상한)는 통과해야 함
     do {
-        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: stub, model: "envelope-404", apiKey: "k", timeout: 10))
+        let refiner = OpenAICompatibleRefiner(config: .init(endpoint: stub, model: "envelope-404", apiKey: "k", timeout: 10, dialect: .classic))
         _ = try await refiner.refine("봉투 테스트.", context: RefinementContext())
         check("S6 404 도달", false)
     } catch {
@@ -121,7 +121,7 @@ func run() async {
         long += String(repeating: sentence, count: 20)      // 총 ~2,900자 → 2청크
         nonisolated(unsafe) var captured: [String] = []
         let refiner = OpenAICompatibleRefiner(config: .init(
-            endpoint: stub, model: "selective", apiKey: "k", timeout: 15, style: .structure,
+            endpoint: stub, model: "selective", apiKey: "k", timeout: 15, style: .structure, dialect: .classic,
             diagnosticLog: { captured.append($0) }))
         let out = try await refiner.refine(long, context: RefinementContext())
         check("S7a 청크 부분 실패에도 전체 결과 반환", !out.isEmpty && out.contains("ZZFAIL"),

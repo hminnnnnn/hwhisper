@@ -25,7 +25,8 @@ func runRefineBatch(inPath: String, outPath: String, model: String, style: Refin
     }
     let refiner = OpenAICompatibleRefiner(config: .init(
         endpoint: URL(string: RefinerProvider.gemini.defaultEndpoint)!,
-        model: model, apiKey: key, timeout: 60, style: style))
+        model: model, apiKey: key, timeout: 60, style: style,
+        dialect: RefinerProvider.gemini.requestDialect))
 
     var results: [Result] = []
     var lastCall = Date.distantPast

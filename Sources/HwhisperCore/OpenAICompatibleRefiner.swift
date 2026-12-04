@@ -210,7 +210,10 @@ public struct OpenAICompatibleRefinerConfig: Sendable {
         apiKey: String? = nil,
         timeout: TimeInterval = 8,
         style: RefinementStyle = .polish,
-        dialect: RefinerRequestDialect = .classic,
+        // No default on purpose: both connection tests once omitted it and
+        // sent OpenAI the classic `max_tokens` (HTTP 400) while the real
+        // pipeline worked — every call site must name the provider's dialect.
+        dialect: RefinerRequestDialect,
         diagnosticLog: (@Sendable (String) -> Void)? = nil
     ) {
         self.endpoint = endpoint
