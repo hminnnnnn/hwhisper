@@ -1,9 +1,26 @@
 import AppKit
+import SwiftUI
 import ApplicationServices
 import AVFoundation
 import Foundation
 import HwhisperCore
 import UserNotifications
+
+/// Token counts reported by refiner responses during the refinement in
+/// flight. One instance lives for the app's lifetime because refiners are
+/// cached across dictations (`sharedRefiner`) and their `usageLog` closures
+/// outlive any single job; the pipeline resets it at the start of each job
+/// (refinement runs one job at a time).
+final class RefinementUsageTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var prompt = 0, completion = 0, responses = 0
+    func reset() { lock.lock(); prompt = 0; completion = 0; responses = 0; lock.unlock() }
+    func add(_ p: Int, _ c: Int) { lock.lock(); prompt += p; completion += c; responses += 1; lock.unlock() }
+    var snapshot: (prompt: Int, completion: Int, responses: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (prompt, completion, responses)
+    }
+}
 
 /// Menubar app shell (§4): wires the global hotkey, mic capture, the B1
 /// (Apple SpeechTranscriber) engine, and `TextInserter` into the dictation
@@ -107,6 +124,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Hwhisper/history.sqlite3")
     )
+    /// Refinement usage ledger (token counts per dictation, no text) — feeds
+    /// the usage card, the main-window footer, and the menu-bar summary.
+    let usageStore = RefinementUsageStore(
+        databaseURL: FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Hwhisper/usage.sqlite3")
+    )
+    private let usageTally = RefinementUsageTally()
+    var usagePreviewWindow: NSWindow?
     /// Personal dictionary (§3 N-3 triple defense) — read fresh from the
     /// shared actor at each dictation so UI edits apply to the very next
     /// utterance without any invalidation plumbing.
@@ -246,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HwhisperLog.isTestRun = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--test-") }
         HwhisperLog.logLaunchHeader()
         migrateKeychainCredentialsIfNeeded()
+        UsageMonitor.shared.start(store: usageStore)
         NSApp.setActivationPolicy(.accessory)
         AppTheme.apply()   // 저장된 화면 테마(다크/라이트)를 창 표시 전에 반영
         installStandardMenu()
@@ -411,6 +438,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // so the trend chart can't silently start dropping or misfiling weeks.
         if arguments.contains("--test-home-stats") {
             runHomeStatsTest()
+        }
+        // Test-only: usage meter arithmetic (ledger, prices, reset windows, rows).
+        if arguments.contains("--test-usage") {
+            Task { @MainActor in await UsageSelfTest.run() }
+            return
+        }
+        // Test/capture: the usage card and the menu-bar rows side by side in
+        // one window (`bash scripts/shoot.sh out.png --test-usage-views`).
+        if arguments.contains("--test-usage-views") {
+            showUsagePreviewWindow()
         }
         // Test-only: 히스토리 집계가 행 단위 합계와 어긋나지 않는지 실 DB 사본으로 검사.
         if arguments.contains("--test-history-aggregate") {
@@ -652,8 +689,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastErrorMenuItem = errorItem
         menu.addItem(errorItem)
 
+        // Usage rows (Orca-style), refreshed each time the menu opens.
+        menu.addItem(.separator())
+        let usageItem = NSMenuItem()
+        let usageView = NSHostingView(rootView: UsageMenuView())
+        usageView.frame.size = usageView.fittingSize
+        usageItem.view = usageView
+        menu.addItem(usageItem)
+
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit hwhisper", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
 
         statusItem = item
@@ -1366,6 +1412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let start = Date()
+        usageTally.reset()
         let config = OpenAICompatibleRefinerConfig(
             endpoint: endpointURL,
             model: model,
@@ -1377,7 +1424,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // chunks fell back to raw") into the app log so partial failures
             // stay diagnosable (they used to vanish behind "refinement
             // succeeded" — 2026-08 audit).
-            diagnosticLog: { HwhisperLog.log($0) }
+            diagnosticLog: { HwhisperLog.log($0) },
+            usageLog: { [usageTally] p, c in usageTally.add(p, c) }
         )
         let refiner = sharedRefiner(for: config)
         // Long input is refined as ceil(chunks / concurrency) rounds of parallel
@@ -1439,7 +1487,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         timeout: config.timeout,
                         style: config.style,
                         dialect: entry.target.provider.requestDialect,
-                        diagnosticLog: config.diagnosticLog
+                        diagnosticLog: config.diagnosticLog,
+                        usageLog: config.usageLog
                     ))
                 return try await attemptRefiner.refine(rawText, context: context)
             },
@@ -1453,6 +1502,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let refined = outcome.refined
         let usedLabel = outcome.model
         slowNotice.cancel()
+        recordUsage(
+            target: targets[usedLabel]?.target ?? primary,
+            succeeded: refined != nil,
+            usedFailover: usedLabel != primary.label,
+            seconds: Date().timeIntervalSince(start),
+            attempts: outcome.attempts
+        )
 
         if let refined {
             let elapsed = Date().timeIntervalSince(start)
@@ -1462,6 +1518,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await insertAndReport(text: refined, snapshot: snapshot, rawText: rawText, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
         } else {
             await insertAndReport(text: rawText, snapshot: snapshot, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
+        }
+    }
+
+    /// Writes one ledger row for the refinement that just finished (counts
+    /// only, no text) and tells the usage views to refresh.
+    private func recordUsage(target: RefinerTarget, succeeded: Bool, usedFailover: Bool, seconds: Double, attempts: Int) {
+        let tally = usageTally.snapshot
+        // Calls made = every response that came back (chunks included) plus
+        // the attempts that failed before one did.
+        let failedAttempts = succeeded ? max(0, attempts - 1) : attempts
+        let record = RefinementUsageRecord(
+            date: Date(), provider: target.provider.rawValue, model: target.model,
+            promptTokens: tally.prompt, completionTokens: tally.completion,
+            succeeded: succeeded, usedFailover: usedFailover, seconds: seconds,
+            requests: tally.responses + failedAttempts
+        )
+        let store = usageStore
+        Task {
+            do { try await store.record(record) } catch { HwhisperLog.log("usage: ledger write failed") }
+            await MainActor.run { NotificationCenter.default.post(name: .refinementUsageDidChange, object: nil) }
         }
     }
 
@@ -1593,5 +1669,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 HwhisperLog.log("history: save failed: \(error)")
             }
         }
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        Task { @MainActor in
+            await UsageMonitor.shared.refresh()
+            // Row count can change (a provider gains its first use), so let
+            // the hosted SwiftUI view resize to its new content.
+            for item in menu.items {
+                if let view = item.view as? NSHostingView<UsageMenuView> { view.frame.size = view.fittingSize }
+            }
+        }
+    }
+}
+
+extension AppDelegate {
+    func showUsagePreviewWindow() {
+        let root = HStack(alignment: .top, spacing: 24) {
+            UsageCardView().frame(width: 460)
+            UsageMenuView().background(Brand.inkRaise).clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(20)
+        .background(Brand.inkDeep)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 520),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "사용량 미리보기"
+        window.contentView = NSHostingView(rootView: root)
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        usagePreviewWindow = window
+        HwhisperLog.log("main window shown (usage preview) number=\(window.windowNumber)")
     }
 }

@@ -350,6 +350,16 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                UsageCardView()
+            } header: {
+                Text("정제 사용량")
+            } footer: {
+                Text(verbatim: "이 Mac에서 이 앱이 보낸 정제 요청을 직접 셉니다(받아쓴 내용은 저장하지 않고 토큰 수만 기록). 금액은 정가 기준 추정입니다.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         // 메인 창(먹 그라운드)에 임베드될 때는 Form의 시스템 배경을 걷어

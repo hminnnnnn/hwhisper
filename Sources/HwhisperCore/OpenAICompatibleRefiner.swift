@@ -203,6 +203,10 @@ public struct OpenAICompatibleRefinerConfig: Sendable {
     public let diagnosticLog: (@Sendable (String) -> Void)?
     /// Body shape the endpoint accepts (see `RefinerRequestDialect`).
     public let dialect: RefinerRequestDialect
+    /// Called once per successful HTTP response with the provider-reported
+    /// token counts (prompt, completion) — a long dictation refined in chunks
+    /// reports once per chunk. Feeds the usage meter; never sees any text.
+    public let usageLog: (@Sendable (_ promptTokens: Int, _ completionTokens: Int) -> Void)?
 
     public init(
         endpoint: URL,
@@ -214,7 +218,8 @@ public struct OpenAICompatibleRefinerConfig: Sendable {
         // sent OpenAI the classic `max_tokens` (HTTP 400) while the real
         // pipeline worked — every call site must name the provider's dialect.
         dialect: RefinerRequestDialect,
-        diagnosticLog: (@Sendable (String) -> Void)? = nil
+        diagnosticLog: (@Sendable (String) -> Void)? = nil,
+        usageLog: (@Sendable (_ promptTokens: Int, _ completionTokens: Int) -> Void)? = nil
     ) {
         self.endpoint = endpoint
         self.model = model
@@ -223,11 +228,12 @@ public struct OpenAICompatibleRefinerConfig: Sendable {
         self.style = style
         self.dialect = dialect
         self.diagnosticLog = diagnosticLog
+        self.usageLog = usageLog
     }
 
     /// Same settings aimed at another model — for failover attempts.
     public func with(model: String) -> OpenAICompatibleRefinerConfig {
-        .init(endpoint: endpoint, model: model, apiKey: apiKey, timeout: timeout, style: style, dialect: dialect, diagnosticLog: diagnosticLog)
+        .init(endpoint: endpoint, model: model, apiKey: apiKey, timeout: timeout, style: style, dialect: dialect, diagnosticLog: diagnosticLog, usageLog: usageLog)
     }
 }
 
@@ -352,6 +358,10 @@ public final class OpenAICompatibleRefiner: TextRefiner {
             throw TextRefinerError.requestFailed("decode failed: \(error)")
         }
 
+        // Billed whether or not the text below is usable, so report first.
+        if let usage = decoded.usage {
+            config.usageLog?(usage.prompt_tokens ?? 0, usage.completion_tokens ?? 0)
+        }
         guard let choice = decoded.choices.first else {
             throw TextRefinerError.requestFailed("empty completion")
         }
@@ -659,5 +669,10 @@ private struct ChatCompletionResponse: Decodable {
         // not every OpenAI-compatible provider populates it on every response.
         let finish_reason: String?
     }
+    struct Usage: Decodable {
+        let prompt_tokens: Int?
+        let completion_tokens: Int?
+    }
     let choices: [Choice]
+    let usage: Usage?
 }

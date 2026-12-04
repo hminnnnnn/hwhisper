@@ -187,3 +187,8 @@ extension RecognitionLanguageMode: CaseIterable {
         }
     }
 }
+
+extension Notification.Name {
+    /// Posted after a refinement's usage row is written.
+    static let refinementUsageDidChange = Notification.Name("refinementUsageDidChange")
+}

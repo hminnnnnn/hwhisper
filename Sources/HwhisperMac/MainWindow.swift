@@ -118,6 +118,9 @@ struct MainView: View {
                 .navigationTitle("설정")
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            UsageFooterBar()
+        }
         .frame(minWidth: 640, minHeight: 420)
         .tint(Brand.accent)
     }
