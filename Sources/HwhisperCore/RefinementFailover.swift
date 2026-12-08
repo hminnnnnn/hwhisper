@@ -82,13 +82,25 @@ public struct RefinementFailover: Sendable {
         min(fullTimeout, 8 + Double(count) / 150)
     }
 
+    /// The provider part of a candidate label ("openai:gpt-6.1-terra" →
+    /// "openai"). Bare labels share one anonymous provider.
+    static func provider(of label: String) -> String {
+        label.split(separator: ":", maxSplits: 1).count == 2 ? String(label.split(separator: ":")[0]) : ""
+    }
+
     /// `refine(model)` performs one attempt. `log` receives one line per
     /// failed attempt (never the transcript — only model, timing, error).
-    /// `onRetry(nextAttempt)` fires before each retry (UI feedback).
+    /// `onRetry(nextAttempt, nextLabel)` fires before each retry (UI feedback).
+    ///
+    /// A refused key (401/403) or an exhausted account (out of credit,
+    /// `TextRefinerError.isQuotaExhausted`) rules out every candidate of that
+    /// provider, so the loop jumps straight to the next provider in the
+    /// chain — e.g. OpenAI out of credit → Gemini — and falls back to raw only
+    /// when no other provider is left.
     public func run(
         refine: @escaping @Sendable (String) async throws -> String,
         log: @escaping @Sendable (String) -> Void,
-        onRetry: @escaping @Sendable (Int) -> Void = { _ in }
+        onRetry: @escaping @Sendable (Int, String) -> Void = { _, _ in }
     ) async -> Outcome {
         let clock = ContinuousClock.now
         func elapsed() -> Double {
@@ -97,6 +109,18 @@ public struct RefinementFailover: Sendable {
         }
         func fmt(_ t: Double) -> String { String(format: "%.2f", t) }
 
+        var deadProviders: Set<String> = []
+        func isLive(_ label: String) -> Bool { !deadProviders.contains(Self.provider(of: label)) }
+        // Next live candidate in rotation order after `index`, or nil.
+        func nextLive(after index: Int) -> Int? {
+            for step in 1...candidates.count {
+                let i = (index + step) % candidates.count
+                if isLive(candidates[i]) { return i }
+            }
+            return nil
+        }
+
+        var index = 0
         var lastModel = candidates[0]
         for attempt in 1...maxAttempts {
             let remaining = overallBudget - elapsed()
@@ -104,32 +128,44 @@ public struct RefinementFailover: Sendable {
                 log("refinement retry budget exhausted (\(Int(overallBudget))s) — falling back to raw text")
                 return Outcome(refined: nil, model: lastModel, attempts: attempt - 1)
             }
-            let model = candidates[(attempt - 1) % candidates.count]
+            let model = candidates[index]
             lastModel = model
             let isLast = attempt == maxAttempts
+            let hasAlternative = candidates.contains { $0 != model && isLive($0) }
             let stall = perCandidateTimeouts[model]?.stall ?? stallTimeout
             let full = perCandidateTimeouts[model]?.full ?? fullTimeout
-            let bound = (candidates.count > 1 && !isLast) ? stall : full
+            let bound = (hasAlternative && !isLast) ? stall : full
             do {
                 let refined = try await withRefinementTimeout(min(bound, max(2, remaining))) {
                     try await refine(model)
                 }
                 return Outcome(refined: refined, model: model, attempts: attempt)
             } catch {
-                if (error as? TextRefinerError)?.isAuthFailure == true {
-                    log("refinement rejected the API key, falling back to raw text (model=\(model), elapsed=\(fmt(elapsed()))s): \(error)")
-                    return Outcome(refined: nil, model: model, attempts: attempt)
+                let refinerError = error as? TextRefinerError
+                if refinerError?.isProviderLevelFailure == true {
+                    deadProviders.insert(Self.provider(of: model))
+                    let why = refinerError?.isAuthFailure == true ? "rejected the API key" : "is out of credit"
+                    guard !isLast, let next = nextLive(after: index) else {
+                        log("refinement \(why), falling back to raw text (model=\(model), elapsed=\(fmt(elapsed()))s): \(error)")
+                        return Outcome(refined: nil, model: model, attempts: attempt)
+                    }
+                    log("refinement \(why) (model=\(model), elapsed=\(fmt(elapsed()))s): \(error) — switching provider to \(candidates[next])")
+                    index = next
+                    onRetry(attempt + 1, candidates[next])
+                    continue
                 }
                 if isLast {
                     log("refinement failed after \(maxAttempts) attempts, falling back to raw text (model=\(model), elapsed=\(fmt(elapsed()))s): \(error)")
                     return Outcome(refined: nil, model: model, attempts: attempt)
                 }
-                let next = candidates[attempt % candidates.count]
+                let nextIndex = nextLive(after: index) ?? index
+                let next = candidates[nextIndex]
                 log("refinement attempt \(attempt)/\(maxAttempts) failed (model=\(model), elapsed=\(fmt(elapsed()))s): \(error) — retrying with \(next)")
-                onRetry(attempt + 1)
+                onRetry(attempt + 1, next)
                 if next == model && sameModelBackoff > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(sameModelBackoff * 1_000_000_000))
                 }
+                index = nextIndex
             }
         }
         return Outcome(refined: nil, model: lastModel, attempts: maxAttempts)

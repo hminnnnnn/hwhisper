@@ -19,7 +19,7 @@ func runFailoverTest() async {
         func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
         var list: [String] { lock.lock(); defer { lock.unlock() }; return items }
     }
-    enum Step: Sendable { case ok, http(Int), stall(Double), slowOK(Double) }
+    enum Step: Sendable { case ok, http(Int), error(String), stall(Double), slowOK(Double) }
 
     struct Scenario {
         let name: String
@@ -73,6 +73,33 @@ func runFailoverTest() async {
                  stall: 1.0, full: 1.0, budget: 1.5) { o, calls, t, lines in
             o.refined == nil && calls.count < 3 && t < 2.5 && lines.last?.contains("budget exhausted") == true ? nil : "\(calls) t=\(t) \(lines)"
         },
+        // Provider-level failures (2026-12-08): the account, not the model, is
+        // the problem, so the same provider's other models are skipped.
+        Scenario(name: "OpenAI 크레딧 소진(429 insufficient_quota) → OpenAI 다른 모델 건너뛰고 Gemini",
+                 candidates: ["openai:t", "openai:m", "gemini:g"],
+                 script: ["openai:t": [.error("HTTP 429: code insufficient_quota · You exceeded your current quota")], "gemini:g": [.ok]]) { o, calls, _, lines in
+            o.refined != nil && o.model == "gemini:g" && calls == ["openai:t", "gemini:g"] && lines.first?.contains("out of credit") == true ? nil : "\(o.model) \(calls) \(lines)"
+        },
+        Scenario(name: "OpenAI 키 거부(401) → Gemini로 성공",
+                 candidates: ["openai:t", "openai:m", "gemini:g"],
+                 script: ["openai:t": [.http(401)], "gemini:g": [.ok]]) { o, calls, _, _ in
+            o.refined != nil && calls == ["openai:t", "gemini:g"] ? nil : "\(o.model) \(calls)"
+        },
+        Scenario(name: "크레딧 소진인데 다른 공급자 없음 → 같은 키 재시도 없이 원문",
+                 candidates: ["openai:t", "openai:m"],
+                 script: ["openai:t": [.error("HTTP 429: code insufficient_quota")]]) { o, calls, _, lines in
+            o.refined == nil && calls == ["openai:t"] && lines.count == 1 && lines[0].contains("out of credit") ? nil : "\(calls) \(lines)"
+        },
+        Scenario(name: "일반 요율 429 → 공급자 유지, 같은 공급자 다음 모델",
+                 candidates: ["openai:t", "openai:m", "gemini:g"],
+                 script: ["openai:t": [.http(429)], "openai:m": [.ok]]) { o, calls, _, _ in
+            o.refined != nil && calls == ["openai:t", "openai:m"] ? nil : "\(o.model) \(calls)"
+        },
+        Scenario(name: "남은 공급자가 하나면 그 모델은 정체 한도 아닌 전체 한도",
+                 candidates: ["openai:t", "gemini:g"],
+                 script: ["openai:t": [.error("HTTP 429: code insufficient_quota")], "gemini:g": [.slowOK(0.6)]]) { o, calls, _, _ in
+            o.refined != nil && calls == ["openai:t", "gemini:g"] ? nil : "\(o.model) \(calls)"
+        },
     ]
 
     print("╔══════ REFINEMENT FAILOVER TEST (\(scenarios.count) scenarios, fake refiners, no network) ══════╗")
@@ -97,6 +124,7 @@ func runFailoverTest() async {
                 switch step {
                 case .ok: return "refined by \(model)"
                 case .http(let code): throw TextRefinerError.requestFailed("HTTP \(code)")
+                case .error(let detail): throw TextRefinerError.requestFailed(detail)
                 case .stall(let sec), .slowOK(let sec):
                     try await Task.sleep(nanoseconds: UInt64(sec * 1_000_000_000))
                     if case .stall = step { throw TextRefinerError.timedOut }
@@ -122,12 +150,23 @@ func runFailoverTest() async {
         (.requestFailed("URLError -1009 contacting host"), nil, false),
         (.timedOut, nil, false),
     ]
+    let quota: [(TextRefinerError, Bool)] = [
+        (.requestFailed("HTTP 429: code insufficient_quota · You exceeded your current quota"), true),
+        (.requestFailed("HTTP 402"), true),
+        (.requestFailed("HTTP 429: code rate_limit_exceeded"), false),
+        (.requestFailed("HTTP 429: RESOURCE_EXHAUSTED"), false),
+        (.requestFailed("HTTP 503"), false),
+    ]
     var parseOK = true
     for (e, status, auth) in parse where e.httpStatus != status || e.isAuthFailure != auth {
         parseOK = false
         print("[❌] 오류 파싱 — \(e): status=\(String(describing: e.httpStatus)) auth=\(e.isAuthFailure)")
     }
-    if parseOK { passed += 1; print("[✅] 오류 파싱 — HTTP 상태·키 거부 판별 \(parse.count)종") }
+    for (e, q) in quota where e.isQuotaExhausted != q {
+        parseOK = false
+        print("[❌] 크레딧 소진 판별 — \(e): \(e.isQuotaExhausted)")
+    }
+    if parseOK { passed += 1; print("[✅] 오류 파싱 — HTTP 상태·키 거부·크레딧 소진 판별 \(parse.count + quota.count)종") }
 
     let total = scenarios.count + 1
     print("╠════════════════════════════════════════════════════════════════╣")

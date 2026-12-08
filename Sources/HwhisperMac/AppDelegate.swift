@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ApplicationServices
 import AVFoundation
+import Combine
 import Foundation
 import HwhisperCore
 import UserNotifications
@@ -106,6 +107,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let keychainMigrationAttemptedKey = "keychainMigrationAttempted"
 
     private var statusItem: NSStatusItem?
+    /// The menu's usage rows. NSMenu sizes a custom view once, when it opens,
+    /// and ignores later frame changes while open — so the frame must already
+    /// fit the current rows before the menu appears (2026-12-08: rows filled
+    /// in after launch overflowed a frame sized for the empty state, clipping
+    /// the heading and the first row).
+    private var usageMenuHost: NSHostingView<UsageMenuView>?
+    private var usageRowsObserver: AnyCancellable?
     private var lastErrorMenuItem: NSMenuItem?
     private var iconResetWorkItem: DispatchWorkItem?
     private let audioCapture = AudioCapture()
@@ -452,6 +460,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--test-usage-views") {
             showUsagePreviewWindow()
         }
+        // Test-only: open the real status menu 3s after launch (after the
+        // usage rows have loaded — the order that clipped the rows) and close
+        // it 5s later, logging the usage view's frame against its content.
+        if arguments.contains("--test-status-menu") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, let menu = self.statusItem?.menu else { return }
+                let close = Timer(timeInterval: 5, repeats: false) { _ in menu.cancelTracking() }
+                RunLoop.main.add(close, forMode: .common)
+                let probe = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let view = self?.usageMenuHost else { return }
+                        HwhisperLog.log("status menu: usage view frame=\(Int(view.frame.height)) fitting=\(Int(view.fittingSize.height)) rows=\(UsageMonitor.shared.rows.count)")
+                    }
+                }
+                RunLoop.main.add(probe, forMode: .common)
+                HwhisperLog.log("status menu: opening (test)")
+                self.statusItem?.button?.performClick(nil)
+            }
+        }
         // Test-only: 히스토리 집계가 행 단위 합계와 어긋나지 않는지 실 DB 사본으로 검사.
         if arguments.contains("--test-history-aggregate") {
             runHistoryAggregateTest()
@@ -696,8 +723,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         let usageItem = NSMenuItem()
         let usageView = NSHostingView(rootView: UsageMenuView())
-        usageView.frame.size = usageView.fittingSize
         usageItem.view = usageView
+        usageMenuHost = usageView
+        resizeUsageMenuView()
+        // Re-fit whenever the rows change (timer, a finished refine, the
+        // org-spend fetch), so the frame is right before the next open.
+        usageRowsObserver = UsageMonitor.shared.$rows
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.resizeUsageMenuView() }
         menu.addItem(usageItem)
 
         menu.addItem(.separator())
@@ -1479,7 +1512,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let attemptTargets = targets
-        let candidateOrder = candidates
         var perCandidate: [String: (stall: TimeInterval, full: TimeInterval)] = [:]
         for (label, entry) in targets { perCandidate[label] = attemptBounds(entry.target) }
         let failover = RefinementFailover(
@@ -1508,8 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return try await attemptRefiner.refine(rawText, context: context)
             },
             log: { HwhisperLog.log($0) },
-            onRetry: { [weak self] next in
-                let nextLabel = candidateOrder[(next - 1) % candidateOrder.count]
+            onRetry: { [weak self] next, nextLabel in
                 let nextExpected = attemptTargets[nextLabel].map {
                     RefinementLatency.expectedSeconds(model: $0.target.model, characters: rawText.count)
                 } ?? expectedSeconds
@@ -1706,14 +1737,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
-        Task { @MainActor in
-            await UsageMonitor.shared.refresh()
-            // Row count can change (a provider gains its first use), so let
-            // the hosted SwiftUI view resize to its new content.
-            for item in menu.items {
-                if let view = item.view as? NSHostingView<UsageMenuView> { view.frame.size = view.fittingSize }
-            }
-        }
+        // Size for what's on screen now — a resize after the menu is open is
+        // ignored. The refresh below re-fits for the next open via the
+        // rows observer.
+        resizeUsageMenuView()
+        Task { @MainActor in await UsageMonitor.shared.refresh() }
+    }
+}
+
+extension AppDelegate {
+    func resizeUsageMenuView() {
+        guard let view = usageMenuHost else { return }
+        view.layoutSubtreeIfNeeded()
+        let size = view.fittingSize
+        if view.frame.size != size { view.setFrameSize(size) }
     }
 }
 

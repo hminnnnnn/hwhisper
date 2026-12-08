@@ -32,6 +32,21 @@ public enum TextRefinerError: Error, Sendable {
     public var isAuthFailure: Bool {
         httpStatus == 401 || httpStatus == 403
     }
+
+    /// The account is out of credit or past its spending limit (OpenAI
+    /// answers 429 `insufficient_quota`; some proxies use 402). Unlike a
+    /// rate-limit 429 this doesn't clear in seconds, so nothing else on the
+    /// same key is worth trying either.
+    public var isQuotaExhausted: Bool {
+        guard case .requestFailed(let detail) = self, let status = httpStatus else { return false }
+        if status == 402 { return true }
+        let lower = detail.lowercased()
+        return status == 429 && (lower.contains("insufficient_quota") || lower.contains("billing"))
+    }
+
+    /// The failure belongs to the provider account, not to one model: every
+    /// model behind the same key would fail the same way.
+    public var isProviderLevelFailure: Bool { isAuthFailure || isQuotaExhausted }
 }
 
 /// Refinement engine abstraction (Decision d). Concrete engines:

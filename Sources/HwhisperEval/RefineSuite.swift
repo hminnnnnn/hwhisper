@@ -92,7 +92,7 @@ func runRefineSuite() async {
         SuiteCase(category: "나열형", name: "3항목→목록(일단/그리고)", input: "어 개선할 거 정리하면 일단 홈 화면 통계 안 뜨는 거 고치고 그리고 검색 속도 좀 개선하고 마지막으로 온보딩 타임아웃 나는 거 봐야 돼", style: .structure,
                   check: { (hasNumberedList($0), "list=\(hasNumberedList($0))") }),
         SuiteCase(category: "자기정정", name: "최종 의도만 반영", input: "이번 스프린트에 알림 기능 넣자 아니 아니 다시 말하면 그건 다음으로 미루고 이번엔 검색 개선에 집중하자", style: .structure,
-                  check: { ($0.contains("검색") && !$0.contains("알림 기능 넣"), "최종의도(검색) 반영") }, knownLimitationOn: [.openai]),
+                  check: { ($0.contains("검색") && !$0.contains("알림 기능 넣"), "최종의도(검색) 반영") }),
         // 정정 제거는 원래 structure만의 계약이었다. 2026-10 base 프롬프트로
         // 승격(polish 기본 사용자도 받도록) — 아래 2건이 그 계약, 그 뒤 3건은
         // "아니"가 정정이 아닐 때 내용을 지우지 않는지(오탐 방지)를 잰다.
@@ -100,7 +100,7 @@ func runRefineSuite() async {
         SuiteCase(category: "자기정정", name: "polish: 시간 번복", input: "내일 미팅 세 시로 잡아 줘 아 아니다 네 시로 해 줘", style: .polish,
                   check: { (containsAny($0, ["네 시", "4시"]) && !containsAny($0, ["세 시", "3시"]), "최종의도(네 시)만") }),
         SuiteCase(category: "자기정정", name: "polish: 다시 말하면", input: "이번 배포는 금요일에 하자 아니 다시 말하면 다음 주 월요일로 미루자", style: .polish,
-                  check: { ($0.contains("월요일") && !$0.contains("금요일에 하자"), "최종의도(월요일)만") }, knownLimitationOn: [.openai]),
+                  check: { ($0.contains("월요일") && !$0.contains("금요일에 하자"), "최종의도(월요일)만") }),
         SuiteCase(category: "자기정정:오탐", name: "polish: 문두 '아니'는 정정 아님", input: "아니 근데 이거 왜 자꾸 로그인이 풀리는 거야", style: .polish,
                   check: { (containsAll($0, ["로그인", "풀리"]) && containsAny($0, ["?", "거야", "건지"]), "내용·질문 보존") }),
         SuiteCase(category: "자기정정:오탐", name: "polish: 부정 '아니야' 보존", input: "그건 내 의도가 아니야 나는 속도를 먼저 보자는 거였어", style: .polish,

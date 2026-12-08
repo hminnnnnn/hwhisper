@@ -116,8 +116,13 @@ enum UsageRowBuilder {
     }
 
     private static func modelNames(_ totals: [ModelUsageTotals], fallback: String) -> String {
-        let names = totals.sorted { $0.dictations > $1.dictations }.map(\.model)
-        return names.isEmpty ? fallback : names.prefix(2).joined(separator: ", ")
+        // One name keeps the row from truncating in the 300pt menu: the
+        // model in use now when it has usage, else the busiest; the rest are
+        // counted ("gpt-6.1-terra 외 1").
+        var names = totals.sorted { $0.dictations > $1.dictations }.map(\.model)
+        guard !names.isEmpty else { return fallback }
+        if let current = names.firstIndex(of: fallback) { names.insert(names.remove(at: current), at: 0) }
+        return names.count > 1 ? "\(names[0]) 외 \(names.count - 1)" : names[0]
     }
 }
 
