@@ -1572,6 +1572,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if substituted != text {
             HwhisperLog.log("dictionary: last-mile substitution applied")
         }
+        // A --test-pipeline run pastes synthetic text for real, and a long
+        // refine gives the user time to switch apps: twice a test paste
+        // landed in the app they had moved to. Test runs insert into
+        // TextEdit only, checked here at paste time rather than at launch.
+        if HwhisperLog.isTestRun {
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+            if front != "com.apple.TextEdit" {
+                HwhisperLog.log("test run: front app is \(front), not TextEdit — insertion and history skipped")
+                pipelineActor.transition(to: .idle)
+                return
+            }
+        }
         pipelineActor.transition(to: .inserting)
         // Follow-the-caret (함정 25) is right for the normal seconds-scale
         // job, but a job that sat through slow refines/retries can complete
