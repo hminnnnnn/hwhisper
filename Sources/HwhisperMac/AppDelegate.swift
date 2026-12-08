@@ -1315,9 +1315,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             let result: TranscriptionResult
+            let engine: String
+            let transcribeStart = Date()
             if #available(macOS 26.0, *) {
                 // B1: Apple SpeechTranscriber (on-device, macOS 26+). Cheap to
                 // construct, so a fresh instance per job is fine.
+                engine = "apple-speechtranscriber"
                 result = try await AppleSpeechRecognizer().transcribe(
                     [trimResult.buffer],
                     languageMode: RecognitionLanguageMode.current,
@@ -1331,6 +1334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     HwhisperLog.log("WhisperKit: first use on this run — loading model (downloads ~600MB on first ever run)")
                     showProcessingUI { recordingIndicator.showPreparingModel("음성 모델 준비 중… 최초 1회 다운로드(수 분 걸릴 수 있음)") }
                 }
+                engine = "whisperkit"
                 result = try await whisperKitRecognizer.transcribe(
                     [trimResult.buffer],
                     languageMode: RecognitionLanguageMode.current,
@@ -1342,7 +1346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the log is a plaintext file and the dictated text is exactly
             // the sensitive content the app otherwise keeps on-device
             // (security review #3).
-            HwhisperLog.log("transcribed \(result.text.count) chars")
+            HwhisperLog.log("transcribed \(result.text.count) chars (engine=\(engine), elapsed=\(String(format: "%.2f", Date().timeIntervalSince(transcribeStart)))s)")
 
             // No-speech guard (user request): VAD only catches pure silence;
             // low background noise can clear the VAD threshold yet still
