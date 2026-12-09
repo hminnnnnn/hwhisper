@@ -23,7 +23,7 @@ rm -rf /Applications/Hwhisper.app
 ditto "$M/Hwhisper.app" /Applications/Hwhisper.app
 hdiutil detach -quiet "$M"; rm -f /tmp/hwhisper-install.dmg
 xattr -dr com.apple.quarantine /Applications/Hwhisper.app
-open /Applications/Hwhisper.app
+open -g /Applications/Hwhisper.app
 for _ in $(seq 1 30); do
   NEW=$(tail -n +$((BEFORE + 1)) "$LOG" | grep -a -e "launch (version" -e "hotkey mode active" -e "Input Monitoring" || true)
   echo "$NEW" | grep -q "hotkey mode active" && break; sleep 0.5

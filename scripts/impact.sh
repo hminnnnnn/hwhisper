@@ -98,7 +98,7 @@ checks_for() {
 visual_hint() {
   case "$1" in
     Sources/HwhisperMac/MainWindow.swift)      echo "bash scripts/shoot.sh out.png --test-history-cards" ;;
-    Sources/HwhisperMac/StatusMenu.swift)      echo "--test-status-icon <state> --test-status-menu (함정 40)" ;;
+    Sources/HwhisperMac/StatusMenu.swift)      echo "bash scripts/shoot.sh out.png --test-status-icon recording --test-status-menu-views" ;;
     Sources/HwhisperMac/HomeView.swift)        echo "bash scripts/shoot.sh out.png --open-main --open-section home" ;;
     Sources/HwhisperMac/UsageViews.swift)      echo "bash scripts/shoot.sh out.png --test-usage-views" ;;
     Sources/HwhisperMac/RecordingIndicator.swift) echo "bash scripts/shoot.sh out.png --test-indicator" ;;

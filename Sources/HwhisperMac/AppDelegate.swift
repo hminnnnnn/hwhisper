@@ -457,6 +457,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--test-usage-views") {
             showUsagePreviewWindow()
         }
+        // Test/capture: the status menu's custom rows (status card + usage)
+        // in a plain window, in any `--test-status-icon` state. Unlike
+        // `--test-status-menu` this opens no real menu — a real NSMenu takes
+        // over the user's mouse and keyboard while it is up (함정 41).
+        if arguments.contains("--test-status-menu-views") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [self] in
+                let root = VStack(alignment: .leading, spacing: 0) {
+                    StatusMenuHeaderView(model: statusMenuModel)
+                    Divider()
+                    UsageMenuView()
+                }
+                .background(.regularMaterial)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 400),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.title = "status menu (test)"
+                let host = NSHostingView(rootView: root)
+                window.contentView = host
+                window.setContentSize(host.fittingSize)
+                window.center()
+                usagePreviewWindow = window
+                window.orderFrontRegardless()
+                HwhisperLog.log("main window shown (status menu views test) number=\(window.windowNumber)")
+            }
+        }
         // Test/capture: history card states with sample text (no real data).
         if arguments.contains("--test-history-cards") {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 1100),

@@ -63,6 +63,9 @@ sleep 1
 LOG_START=0
 [[ -f "$LOG" ]] && LOG_START="$(wc -c < "$LOG" | tr -d ' ')"
 
+# 사용자 작업을 방해하지 않았는지 스스로 확인한다: 캡처 전후 맨 앞 앱이 같아야 한다.
+FRONT_BEFORE="$(lsappinfo front 2>/dev/null || true)"
+
 # `${EXTRA[@]+...}`: macOS의 bash 3.2에서 빈 배열 확장이 `set -u`로 죽는 것 방지.
 if [[ -n "${SHOOT_HOME:-}" ]]; then
   mkdir -p "$SHOOT_HOME"
@@ -101,4 +104,8 @@ else
 fi
 
 kill "$PID" 2>/dev/null || true
+if [[ -n "$FRONT_BEFORE" && "$(lsappinfo front 2>/dev/null || true)" != "$FRONT_BEFORE" ]]; then
+  echo "shoot.sh: ✗ 맨 앞 앱이 바뀌었습니다 — 이 훅이 포커스를 가져갔음 (함정 41)" >&2
+  STATUS=3
+fi
 exit "$STATUS"

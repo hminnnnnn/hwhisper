@@ -121,6 +121,11 @@ struct MainView: View {
                 .navigationTitle("설정")
             }
         }
+        // The window's titlebar is transparent over full-size content, so
+        // scrolled content kept drawing behind the title, the toolbar buttons
+        // and the search field (history tab, user report 2026-12-09). Every
+        // section's scroll view stops at the toolbar instead.
+        .modifier(HardTopScrollEdge())
         .safeAreaInset(edge: .bottom, spacing: 0) {
             UsageFooterBar()
         }
@@ -166,6 +171,7 @@ private struct HistoryListView: View {
                     ContentUnavailableView.search(text: query)
                 }
             } else {
+                ScrollViewReader { scroller in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
                         ForEach(daySections, id: \.day) { section in
@@ -190,6 +196,16 @@ private struct HistoryListView: View {
                     .padding(.bottom, 20)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
+                }
+                // Test/capture: start scrolled so cards sit under the toolbar —
+                // the state the overlap bug shows in — without anyone scrolling.
+                .onAppear {
+                    guard ProcessInfo.processInfo.arguments.contains("--test-history-scrolled"), items.count > 3 else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        scroller.scrollTo(items[2].id, anchor: .top)
+                        HwhisperLog.log("history: scrolled for capture (test)")
+                    }
+                }
                 }
             }
         }
@@ -307,6 +323,18 @@ private struct HistoryListView: View {
 }
 
 enum HistoryCopyKind: CaseIterable { case final, raw }
+
+/// Content that scrolls up stops at the toolbar instead of showing through
+/// the transparent titlebar.
+struct HardTopScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.hard, for: .top)
+        } else {
+            content
+        }
+    }
+}
 
 /// Sticky day divider ("오늘", "어제", "12월 7일 (일)") so each card only
 /// needs its time, not the full date repeated on every row.

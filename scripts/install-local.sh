@@ -25,11 +25,18 @@ HWHISPER_ARCHS="$(uname -m)" bash scripts/make-app.sh >/dev/null
 
 echo "==> 앱 재실행"
 LOG="$HOME/Library/Logs/Hwhisper.log"
+# Relaunching quits the user's app: never mid-dictation (함정 41). The last
+# real (non-[test]) state line must be idle.
+LAST_STATE=$(grep -a "state:" "$LOG" | grep -v "\[test\]" | tail -1 || true)
+case "$LAST_STATE" in
+  *"→ idle"|"") ;;
+  *) echo "✗ 앱이 작업 중입니다(${LAST_STATE##* → }) — 받아쓰기가 끝난 뒤 다시 실행하세요" >&2; exit 1 ;;
+esac
 BEFORE=$(wc -l < "$LOG")
 osascript -e 'quit app "Hwhisper"' >/dev/null 2>&1 || true
 for _ in $(seq 1 20); do pgrep -f "dist/Hwhisper.app/Contents/MacOS/Hwhisper" >/dev/null || break; sleep 0.25; done
 pkill -f "dist/Hwhisper.app/Contents/MacOS/Hwhisper" 2>/dev/null || true
-open dist/Hwhisper.app
+open -g dist/Hwhisper.app   # -g: launch without bringing anything to the front
 for _ in $(seq 1 20); do
   LINE=$(tail -n +$((BEFORE + 1)) "$LOG" | grep -a "=== launch (version" | tail -1 || true)
   [ -n "$LINE" ] && break; sleep 0.25
