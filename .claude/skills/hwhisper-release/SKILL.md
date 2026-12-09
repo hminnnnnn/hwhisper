@@ -13,6 +13,21 @@ description: hwhisper 패치 릴리스를 끝까지 수행한다 — 릴리스 �
 
 ## 절차
 
+### 0. 릴리스가 맞는 단계인가 (2026-12-09 사용자 피드백)
+
+**기능 하나 끝날 때마다 릴리스를 제안하지 않는다.** 단계는 셋이다.
+
+| 단계 | 명령 | 하는 일 | 실측 |
+|---|---|---|---|
+| 개발 루프 | `swift build` + `bash scripts/impact.sh --run HEAD` | 바뀐 파일에 해당하는 오프라인 훅만 | 수 초 |
+| 이 맥에 적용 | `bash scripts/install-local.sh` | 위 + 네이티브 슬라이스만 빌드 + 재실행 + 새 빌드·단축키 활성 로그 확인 | 5~31초 |
+| 릴리스 | `bash scripts/release.sh X.Y.Z` (이 스킬) | 매핑 감사·영향 검사·(필요 시) 라이브 게이트·유니버설·DMG·문서 동기화 | 게이트 생략 시 28초, 게이트 시 ~6분 |
+
+- 사용자가 "확인해 볼게"면 **install-local**. 릴리스는 맥미니·다른 사용자에게 보낼 때, 여러 변경을 묶어서.
+- 릴리스 후 다른 기기: `bash scripts/install-remote.sh macmini` (설치·실행·단축키 활성까지 확인).
+- **하지 말 것**: 변경과 무관한 라이브 게이트 강제 실행(사용자 Gemini 한도 소모, 함정 32) · 기능마다 버전업 · 손으로 하는 scp/ditto 설치(스크립트가 검증까지 함).
+- **꼭 할 것**: 정제 경로 변경 시 게이트(자동 판정) · 새 소스 파일은 `impact.sh` 매핑에 추가(미매핑이면 릴리스가 막힘) · 뷰 변경은 `impact.sh`가 알려 주는 캡처 훅으로 눈 확인 · 재실행 후 새 버전 로그 확인.
+
 ### 1. 버전 결정
 
 사용자가 버전을 지정하지 않았으면 **변경 성격을 보고 제안한 뒤 확인받는다**. 기본은 패치 증가(`0.2.14` → `0.2.15`). 사용자 대면 동작이 바뀌지 않는 개발 도구·문서 변경이면 **릴리스를 만들지 말고** 그냥 커밋만 하라고 제안한다.
@@ -79,6 +94,7 @@ gh release view vX.Y.Z --json tagName,isDraft,assets -q '{tag:.tagName,draft:.is
 ```bash
 pkill -f "Hwhisper.app/Contents/MacOS/Hwhisper"; open dist/Hwhisper.app
 tail -2 ~/Library/Logs/Hwhisper.log   # 새 버전으로 떴는지 확인
+bash scripts/install-remote.sh macmini   # 맥미니: 설치·실행·단축키 활성 확인
 ```
 
 디스크의 `.app`을 새로 빌드해도 **실행 중인 프로세스는 이전 바이너리 그대로**다. 재실행하지 않으면 사용자는 수정 내용을 못 받는다 — 매번 확인할 것.

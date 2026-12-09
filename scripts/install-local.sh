@@ -36,4 +36,12 @@ for _ in $(seq 1 20); do
 done
 [ -n "${LINE:-}" ] || { echo "✗ 재실행 로그를 찾지 못했습니다" >&2; exit 1; }
 echo "    ${LINE#*] }"
+# The one behaviour every build must keep: the hotkey is armed. Test runs
+# deliberately skip arming it, so check the real app did.
+for _ in $(seq 1 20); do
+  HK=$(tail -n +$((BEFORE + 1)) "$LOG" | grep -a "hotkey mode active" | tail -1 || true)
+  [ -n "$HK" ] && break; sleep 0.25
+done
+[ -n "${HK:-}" ] || { echo "✗ 단축키가 활성화되지 않았습니다 — 로그 확인" >&2; exit 1; }
+echo "    ${HK#*] }"
 echo "==> 완료 ($((SECONDS - START))s) — 이 맥에만 적용됨. 다른 기기는 릴리스 때."
