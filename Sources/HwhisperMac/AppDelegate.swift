@@ -265,8 +265,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 첫 로그보다 먼저 켜야 이 실행의 모든 줄에 표식이 붙는다. 합성 실행이
         // 운영 로그의 진단 신호를 오염시키면 회귀 감지 자체가 무력해진다.
-        HwhisperLog.isTestRun = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--test-") }
+        HwhisperLog.isTestRun = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--test-") || $0 == "--agent" }
         HwhisperLog.logLaunchHeader()
+        // Headless UI driver for agents (AgentDriver.swift): no menu-bar item,
+        // no hotkeys, no pipeline — only an invisible window driven over stdin.
+        if ProcessInfo.processInfo.arguments.contains("--agent") {
+            NSApp.setActivationPolicy(.accessory)
+            AppTheme.apply()
+            AgentDriver.shared.start()
+            return
+        }
         migrateKeychainCredentialsIfNeeded()
         UsageMonitor.shared.start(store: usageStore)
         NSApp.setActivationPolicy(.accessory)
@@ -745,8 +753,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusMenuModel.onCopyRecent = { [weak self] in
             guard let self, let text = self.statusMenuModel.recent?.text else { return }
             self.statusItem?.menu?.cancelTracking()
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            AppPasteboard.board.clearContents()
+            AppPasteboard.board.setString(text, forType: .string)
             HwhisperLog.log("status menu: copied recent dictation (\(text.count) chars)")
         }
         let headerItem = NSMenuItem()

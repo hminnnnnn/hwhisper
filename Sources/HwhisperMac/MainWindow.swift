@@ -288,8 +288,8 @@ private struct HistoryListView: View {
     }
 
     private func copy(_ text: String, id: UUID, kind: HistoryCopyKind) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        AppPasteboard.board.clearContents()
+        AppPasteboard.board.setString(text, forType: .string)
         let key = copyKey(id, kind)
         copiedIDs.insert(key)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
