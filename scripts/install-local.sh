@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+#
+# Put the current code into the app on THIS Mac — no version bump, no DMG,
+# no tag, no GitHub release, no live gate.
+#
+# For trying a change in real use. A release (scripts/release.sh) is for
+# shipping to other machines (the Mac mini, other users) and is cut when a
+# batch of changes is ready, not after every feature.
+#
+# Steps: the offline checks the working-tree changes need (scripts/impact.sh
+# --run HEAD) → release build of the native slice only (~25s incremental vs
+# ~45s for both) → quit and relaunch the installed app → confirm from the log
+# that the new build is the one running.
+#
+# Usage: bash scripts/install-local.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+START=$SECONDS
+
+echo "==> 변경 영향 검사 (기준: HEAD + 작업본)"
+bash scripts/impact.sh --run HEAD
+
+echo "==> 빌드 ($(uname -m)만)"
+HWHISPER_ARCHS="$(uname -m)" bash scripts/make-app.sh >/dev/null
+
+echo "==> 앱 재실행"
+LOG="$HOME/Library/Logs/Hwhisper.log"
+BEFORE=$(wc -l < "$LOG")
+osascript -e 'quit app "Hwhisper"' >/dev/null 2>&1 || true
+for _ in $(seq 1 20); do pgrep -f "dist/Hwhisper.app/Contents/MacOS/Hwhisper" >/dev/null || break; sleep 0.25; done
+pkill -f "dist/Hwhisper.app/Contents/MacOS/Hwhisper" 2>/dev/null || true
+open dist/Hwhisper.app
+for _ in $(seq 1 20); do
+  LINE=$(tail -n +$((BEFORE + 1)) "$LOG" | grep -a "=== launch (version" | tail -1 || true)
+  [ -n "$LINE" ] && break; sleep 0.25
+done
+[ -n "${LINE:-}" ] || { echo "✗ 재실행 로그를 찾지 못했습니다" >&2; exit 1; }
+echo "    ${LINE#*] }"
+echo "==> 완료 ($((SECONDS - START))s) — 이 맥에만 적용됨. 다른 기기는 릴리스 때."

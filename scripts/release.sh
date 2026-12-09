@@ -19,7 +19,10 @@
 set -euo pipefail
 
 die() { printf '\n\033[31m==> ABORT: %s\033[0m\n' "$1" >&2; exit 1; }
-step() { printf '\n\033[36m==> %s\033[0m\n' "$1"; }
+# Each step prints the time since the previous one, so a slow release shows
+# where the time went without re-instrumenting it.
+LAST_STEP=$SECONDS
+step() { printf '\n\033[36m==> %s\033[0m  \033[2m(+%ss)\033[0m\n' "$1" "$((SECONDS - LAST_STEP))"; LAST_STEP=$SECONDS; }
 ok() { printf '    \033[32m✓\033[0m %s\n' "$1"; }
 
 [ $# -ge 1 ] || die "버전을 지정하세요. 예: bash scripts/release.sh 0.2.15"
@@ -69,6 +72,9 @@ ok "태그 v$NEW 미사용"
 command -v gh >/dev/null || die "gh CLI 가 없습니다"
 gh auth status >/dev/null 2>&1 || die "gh 인증이 필요합니다 (gh auth login)"
 ok "gh 인증됨"
+
+bash scripts/impact.sh --audit >/dev/null || die "매핑에 없는 소스 파일이 있습니다 — bash scripts/impact.sh --audit"
+ok "변경 영향 매핑이 모든 소스 파일을 덮음"
 
 if $DRY_RUN; then
   printf '\n\033[33m==> --dry-run: 여기서 중단합니다. 게이트/빌드는 실행하지 않았습니다.\033[0m\n'
@@ -135,6 +141,7 @@ sync BACKLOG.md "s/릴리스 v0\.2\.0~v$OLD\./릴리스 v0.2.0~v$NEW./" \
      "v0.2.0~v$NEW" "BACKLOG.md 릴리스 범위"
 
 # ----------------------------------------------------------------- 남은 단계 안내
+step "완료 — 총 ${SECONDS}s"
 cat <<EOF
 
 $(printf '\033[32m==> 기계적 단계 완료 — v%s 배포 준비됨\033[0m' "$NEW")

@@ -173,6 +173,7 @@ private struct HistoryListView: View {
                                 ForEach(section.items) { item in
                                     HistoryCard(
                                         item: item,
+                                        query: query,
                                         showsRawEverywhere: showsRawEverywhere,
                                         copied: copiedKinds(item.id),
                                         onCopy: { copy(item.insertedText, id: item.id, kind: .final) },
@@ -345,17 +346,37 @@ private struct HistoryDayHeader: View {
 /// — the two never share a truncation or a "복사" (user feedback 2026-12-09:
 /// the raw text read as a clipped continuation of the final text, and only
 /// the final text had a visible copy button).
-private struct HistoryCard: View {
+struct HistoryCard: View {
     let item: HistoryItem
+    var query: String = ""
     let showsRawEverywhere: Bool
     let copied: Set<HistoryCopyKind>
     let onCopy: () -> Void
     let onCopyRaw: () -> Void
     let onDelete: () -> Void
 
-    @State private var expanded = false
-    @State private var showsRawHere = false
+    @State private var expanded: Bool
+    @State private var showsRawHere: Bool
     @State private var hovering = false
+    /// Measured, not guessed: the collapsed text's height vs. the same text
+    /// laid out in full at the same width. A character-count heuristic put
+    /// "전체 보기" under short-but-wide text that wasn't cut at all.
+    @State private var collapsedHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    init(item: HistoryItem, query: String = "", showsRawEverywhere: Bool, copied: Set<HistoryCopyKind>,
+         onCopy: @escaping () -> Void, onCopyRaw: @escaping () -> Void, onDelete: @escaping () -> Void,
+         initiallyExpanded: Bool = false, initiallyShowsRaw: Bool = false) {
+        self.item = item
+        self.query = query
+        self.showsRawEverywhere = showsRawEverywhere
+        self.copied = copied
+        self.onCopy = onCopy
+        self.onCopyRaw = onCopyRaw
+        self.onDelete = onDelete
+        _expanded = State(initialValue: initiallyExpanded)
+        _showsRawHere = State(initialValue: initiallyShowsRaw)
+    }
 
     private static let collapsedLines = 6
 
@@ -367,14 +388,16 @@ private struct HistoryCard: View {
     }()
 
     private var wasRefined: Bool { item.refinedText != nil }
-    private var showsRaw: Bool { wasRefined && (showsRawEverywhere || showsRawHere) }
-    /// Rough "would this be cut at 6 lines" test — a measured version costs a
-    /// layout pass per card for little gain; long or multi-paragraph text is
-    /// exactly what gets cut.
-    private var isLong: Bool {
-        let text = item.insertedText
-        return text.count > 320 || text.filter(\.isNewline).count >= Self.collapsedLines - 1
+    /// The search hit is only in the pre-refinement text (refinement fixed or
+    /// dropped the word) — show the raw box, or the card looks like a miss.
+    private var matchesOnlyRaw: Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard wasRefined, !q.isEmpty else { return false }
+        return !item.insertedText.localizedCaseInsensitiveContains(q)
+            && item.rawText.localizedCaseInsensitiveContains(q)
     }
+    private var showsRaw: Bool { wasRefined && (showsRawEverywhere || showsRawHere || matchesOnlyRaw) }
+    private var isTruncated: Bool { fullHeight > collapsedHeight + 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -389,9 +412,27 @@ private struct HistoryCard: View {
                     .lineSpacing(3)
                     .foregroundStyle(Brand.inkText)
                     .textSelection(.enabled)
-                    .lineLimit(expanded || !isLong ? nil : Self.collapsedLines)
+                    .lineLimit(expanded ? nil : Self.collapsedLines)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if isLong {
+                    .background(alignment: .topLeading) {
+                        if !expanded {
+                            GeometryReader { box in
+                                Text(verbatim: item.insertedText)
+                                    .font(.body)
+                                    .lineSpacing(3)
+                                    .frame(width: box.size.width, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .hidden()
+                                    .background(GeometryReader { full in
+                                        Color.clear
+                                            .onAppear { fullHeight = full.size.height; collapsedHeight = box.size.height }
+                                            .onChange(of: full.size.height) { _, h in fullHeight = h }
+                                            .onChange(of: box.size.height) { _, h in collapsedHeight = h }
+                                    })
+                            }
+                        }
+                    }
+                if expanded || isTruncated {
                     Button(expanded ? "접기" : "전체 보기") { expanded.toggle() }
                         .buttonStyle(.link)
                         .font(.caption)
@@ -435,7 +476,7 @@ private struct HistoryCard: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             Spacer(minLength: 8)
-            if wasRefined && !showsRawEverywhere {
+            if wasRefined && !showsRawEverywhere && !matchesOnlyRaw {
                 Button(showsRawHere ? "원본 숨기기" : "원본 보기") { showsRawHere.toggle() }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -459,7 +500,7 @@ private struct HistoryCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label {
-                    Text(verbatim: "정제 전 원본 · 받아쓴 그대로 (\(item.rawText.count)자)")
+                    Text(verbatim: "정제 전 원본 · 받아쓴 그대로 (\(item.rawText.count)자)" + (matchesOnlyRaw ? " · 검색어가 원본에만 있음" : ""))
                 } icon: {
                     Image(systemName: "waveform")
                 }
@@ -524,6 +565,38 @@ private struct HistoryCard: View {
         default:
             chip("삽입 실패", foreground: Brand.warningAmber, background: Brand.warningAmber.opacity(0.15))
         }
+    }
+}
+
+/// Test/capture: the card's states side by side with neutral sample text
+/// (`bash scripts/shoot.sh out.png --test-history-cards`) — the history tab
+/// itself shows real dictations, which must not end up in screenshots.
+struct HistoryCardSamples: View {
+    private static let long = String(repeating: "회의 메모를 정리해서 팀 채널에 공유해 주세요. 다음 주 일정은 화요일로 옮기고, 자료는 금요일까지 받기로 했습니다. ", count: 10)
+    private static func item(_ raw: String, _ refined: String?, minutesAgo: Double, outcome: String = "inserted") -> HistoryItem {
+        HistoryItem(rawText: raw, refinedText: refined, targetBundleID: "com.apple.TextEdit", outcome: outcome,
+                    durationSeconds: 12, createdAt: Date().addingTimeInterval(-minutesAgo * 60))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HistoryCard(item: Self.item("음 회의 메모 정리해서 어 공유해 줘", "회의 메모 정리해서 공유해 줘.", minutesAgo: 2),
+                            showsRawEverywhere: false, copied: [.final], onCopy: {}, onCopyRaw: {}, onDelete: {})
+                HistoryCard(item: Self.item("그 " + Self.long, Self.long, minutesAgo: 5),
+                            showsRawEverywhere: false, copied: [], onCopy: {}, onCopyRaw: {}, onDelete: {})
+                HistoryCard(item: Self.item("그 " + Self.long, Self.long, minutesAgo: 6),
+                            showsRawEverywhere: false, copied: [], onCopy: {}, onCopyRaw: {}, onDelete: {},
+                            initiallyExpanded: true)
+                HistoryCard(item: Self.item("오늘 일정 어 확인해 줘", "오늘 일정 확인해 줘.", minutesAgo: 9),
+                            query: "어", showsRawEverywhere: false, copied: [.raw], onCopy: {}, onCopyRaw: {}, onDelete: {})
+                HistoryCard(item: Self.item("파일 이름 바꿔 줘", nil, minutesAgo: 12, outcome: "clipboard"),
+                            showsRawEverywhere: false, copied: [], onCopy: {}, onCopyRaw: {}, onDelete: {})
+            }
+            .padding(20)
+        }
+        .frame(width: 820, height: 1100)
+        .background(Brand.inkDeep)
     }
 }
 

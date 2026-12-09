@@ -34,11 +34,14 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 # each slice separately and lipo-ing them yields the same binary using only the
 # Command Line Tools.
 ARCHS=(arm64 x86_64)
+# Local install (scripts/install-local.sh) builds only this Mac's slice; a
+# release always builds both — release.sh never sets this.
+if [[ -n "${HWHISPER_ARCHS:-}" ]]; then read -r -a ARCHS <<< "$HWHISPER_ARCHS"; fi
 UNIVERSAL_DIR="$ROOT_DIR/.build/universal"
 EXECUTABLE_SRC="$UNIVERSAL_DIR/HwhisperMac"
 SLICES=()
 
-echo "==> Building $APP_NAME (release, universal: ${ARCHS[*]})"
+echo "==> Building $APP_NAME (release: ${ARCHS[*]})"
 for arch in "${ARCHS[@]}"; do
     printf '    - %s\n' "$arch"
     swift build -c release --product HwhisperMac --arch "$arch"

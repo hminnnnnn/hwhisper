@@ -11,6 +11,7 @@
 # Usage:
 #   bash scripts/impact.sh [base]          list changed files and the checks they need
 #   bash scripts/impact.sh --run [base]    also run the selected offline checks (seconds)
+#   bash scripts/impact.sh --audit         fail if any tracked source file is in no mapping
 #   bash scripts/impact.sh --gate-needed [base]
 #                                          exit 0 if the live gate must run, 1 if not
 #
@@ -44,6 +45,7 @@ MODE=list
 case "${1:-}" in
   --run) MODE=run; shift ;;
   --gate-needed) MODE=gate; shift ;;
+  --audit) MODE=audit; shift ;;
 esac
 BASE="${1:-$(git describe --tags --abbrev=0)}"
 
@@ -68,8 +70,40 @@ checks_for() {
     Sources/HwhisperMac/SingleKeyHotkey.swift|Sources/HwhisperMac/GlobalHotkey.swift) echo "hotkey" ;;
     Sources/HwhisperCore/SQLiteHistoryStore.swift|Sources/HwhisperCore/HistoryStore.swift) echo "history home" ;;
     Sources/HwhisperMac/HomeView.swift)                 echo "home" ;;
-    Sources/*)                                          echo "" ;;   # covered by the build
+    # No automatic check beyond the build: either no hook can exercise them
+    # without a mic, a hotkey or a paste (pipeline/insertion — 함정 1, 39), or
+    # they are views checked by eye with a capture hook (see visual_hint).
+    Sources/HwhisperCore/AppleSpeechRecognizer.swift|Sources/HwhisperCore/AudioPipeline.swift|\
+    Sources/HwhisperCore/PersonalDictionary.swift|Sources/HwhisperCore/PipelineOrchestrator.swift|\
+    Sources/HwhisperCore/SpeechRecognizer.swift|Sources/HwhisperCore/VAD.swift|\
+    Sources/HwhisperCore/WhisperKitRecognizer.swift|\
+    Sources/HwhisperMac/AppDelegate.swift|Sources/HwhisperMac/AppNameResolver.swift|\
+    Sources/HwhisperMac/AudioCapture.swift|Sources/HwhisperMac/BrandTheme.swift|\
+    Sources/HwhisperMac/CredentialStore.swift|Sources/HwhisperMac/KeychainHelper.swift|\
+    Sources/HwhisperMac/Logging.swift|Sources/HwhisperMac/main.swift|Sources/HwhisperMac/MainWindow.swift|\
+    Sources/HwhisperMac/OnboardingWindow.swift|Sources/HwhisperMac/RecordingIndicator.swift|\
+    Sources/HwhisperMac/RefinementSettings.swift|Sources/HwhisperMac/SettingsWindow.swift|\
+    Sources/HwhisperMac/StatusMenu.swift|Sources/HwhisperMac/WelcomeWindow.swift|\
+    Sources/HwhisperMac/Insertion/*|\
+    Sources/HwhisperEval/Fixtures.swift|Sources/HwhisperEval/RefineBatch.swift|\
+    Sources/HwhisperEval/RSSSampler.swift|Sources/HwhisperEval/TextMetrics.swift|\
+    Sources/HwhisperEval/WavLoader.swift)               echo "" ;;
+    Sources/*)                                          echo "UNMAPPED" ;;
     *)                                                  echo "" ;;
+  esac
+}
+
+# Views have no assertion-style test; a window capture is the check. Listed,
+# not run: someone has to look at the picture.
+visual_hint() {
+  case "$1" in
+    Sources/HwhisperMac/MainWindow.swift)      echo "bash scripts/shoot.sh out.png --test-history-cards" ;;
+    Sources/HwhisperMac/StatusMenu.swift)      echo "--test-status-icon <state> --test-status-menu (함정 40)" ;;
+    Sources/HwhisperMac/HomeView.swift)        echo "bash scripts/shoot.sh out.png --open-main --open-section home" ;;
+    Sources/HwhisperMac/UsageViews.swift)      echo "bash scripts/shoot.sh out.png --test-usage-views" ;;
+    Sources/HwhisperMac/RecordingIndicator.swift) echo "bash scripts/shoot.sh out.png --test-indicator" ;;
+    Sources/HwhisperMac/OnboardingWindow.swift) echo "bash scripts/shoot.sh out.png --open-onboarding" ;;
+    Sources/HwhisperMac/SettingsWindow.swift)  echo "bash scripts/shoot.sh out.png --open-main --open-section settings" ;;
   esac
 }
 
@@ -96,11 +130,25 @@ gate_reason() {   # prints why the gate must run; empty = not needed
   return 0
 }
 
+if [ "$MODE" = audit ]; then
+  MISSING=0
+  while IFS= read -r f; do
+    if [ "$(checks_for "$f")" = UNMAPPED ]; then echo "UNMAPPED $f"; MISSING=1; fi
+  done < <(git ls-files Sources; git ls-files --others --exclude-standard Sources)
+  [ $MISSING = 0 ] && echo "매핑 감사: 모든 소스 파일이 검사 또는 빌드 전용으로 분류됨"
+  exit $((MISSING * 2))
+fi
+
 FILES="$(changed_files)"
 CHECKS=""
+UNMAPPED=()
+VISUAL=()
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  CHECKS="$CHECKS $(checks_for "$f")"
+  c="$(checks_for "$f")"
+  if [ "$c" = UNMAPPED ]; then UNMAPPED+=("$f"); continue; fi
+  CHECKS="$CHECKS $c"
+  v="$(visual_hint "$f")"; [ -n "$v" ] && VISUAL+=("$v")
 done <<< "$FILES"
 REASON="$(gate_reason)"
 [ -n "$REASON" ] && CHECKS="$CHECKS gate"
@@ -117,6 +165,14 @@ echo "변경 파일:"
 if [ -n "$FILES" ]; then echo "$FILES" | sed 's/^/  /'; else echo "  (없음)"; fi
 if [ -n "$REASON" ]; then echo "라이브 게이트: 필요 — $REASON"; else echo "라이브 게이트: 불필요 (정제 경로 무변경, ${GATE_MAX_AGE_DAYS}일 이내)"; fi
 echo "오프라인 검사: ${OFFLINE:-(없음 — 빌드만)}"
+if [ ${#VISUAL[@]} -gt 0 ]; then
+  echo "눈으로 확인 (자동 실행 안 함):"; printf '%s\n' "${VISUAL[@]}" | sort -u | sed 's/^/  /'
+fi
+if [ ${#UNMAPPED[@]} -gt 0 ]; then
+  echo "✗ 매핑에 없는 소스 파일 — scripts/impact.sh의 checks_for에 검사 또는 빌드 전용으로 추가하세요:" >&2
+  printf '  %s\n' "${UNMAPPED[@]}" >&2
+  exit 2
+fi
 
 [ "$MODE" = run ] || exit 0
 [ -n "$OFFLINE" ] || exit 0

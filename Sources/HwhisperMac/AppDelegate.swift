@@ -278,9 +278,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HwhisperLog.log("state: \(old) → \(new)")
         }
 
+        // Test runs never arm the global hotkeys: they run while the user's
+        // installed app is up (a release runs the offline hooks on a Mac in
+        // use), and an armed second instance would also answer a right-⌘ tap
+        // — start the mic and paste (함정 1). No `--test-*` hook needs them;
+        // `--test-hotkey-clock` drives its own monitor.
+        let armsHotkeys = !HwhisperLog.isTestRun
         GlobalHotkey.registerDefaultIfUnset()
-        GlobalHotkey.onToggle { [weak self] in
-            self?.handleHotkeyToggle()
+        if armsHotkeys {
+            GlobalHotkey.onToggle { [weak self] in
+                self?.handleHotkeyToggle()
+            }
+        } else {
+            HwhisperLog.log("test run: global hotkeys not armed")
         }
 
         apiKeyObserver = NotificationCenter.default.addObserver(
@@ -291,17 +301,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.apiKeyCache.removeAll() }
         }
 
-        beginHotkeyResponsivenessActivity()
+        if armsHotkeys {
+            beginHotkeyResponsivenessActivity()
 
-        applyHotkeyMode()
-        hotkeyModeObserver = NotificationCenter.default.addObserver(
-            forName: .hotkeyModeDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.applyHotkeyMode() }
+            applyHotkeyMode()
+            hotkeyModeObserver = NotificationCenter.default.addObserver(
+                forName: .hotkeyModeDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.applyHotkeyMode() }
+            }
+            observeWakeToReArmHotkey()
         }
-        observeWakeToReArmHotkey()
 
         // Inline X on the indicator → cancel the in-progress recording
         // immediately (any time during listening, not just the double-tap
@@ -444,6 +456,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // one window (`bash scripts/shoot.sh out.png --test-usage-views`).
         if arguments.contains("--test-usage-views") {
             showUsagePreviewWindow()
+        }
+        // Test/capture: history card states with sample text (no real data).
+        if arguments.contains("--test-history-cards") {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 1100),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "history cards (test)"
+            window.contentView = NSHostingView(rootView: HistoryCardSamples())
+            window.center()
+            usagePreviewWindow = window
+            window.orderFrontRegardless()
+            HwhisperLog.log("main window shown (history cards test) number=\(window.windowNumber)")
         }
         // Test-only: draw one menu-bar state without recording or a job
         // (`--test-status-icon idle|recording|transcribing|refining|success|failure`),
