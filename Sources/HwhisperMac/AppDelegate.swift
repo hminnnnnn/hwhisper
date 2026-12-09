@@ -34,40 +34,12 @@ final class RefinementUsageTally: @unchecked Sendable {
 /// platform-specific (AVAudioEngine lifecycle).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Menu-bar state icons (brand pass: SF Symbol template images instead
-    /// of the original emoji text — emojis ignore the menu bar's light/dark
-    /// tinting and read as unfinished next to system status items).
-    private enum StatusIcon: Equatable {
-        case idle, recording, success, failure
-
-        var image: NSImage? {
-            let (name, description): (String, String) = switch self {
-            case .idle: ("waveform", "hwhisper 대기 중")
-            case .recording: ("record.circle.fill", "hwhisper 녹음 중")
-            case .success: ("checkmark.circle", "hwhisper 삽입 완료")
-            case .failure: ("exclamationmark.triangle", "hwhisper 오류")
-            }
-            let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .medium)
-            guard let image = NSImage(systemSymbolName: name, accessibilityDescription: description)?
-                .withSymbolConfiguration(config) else { return nil }
-            if self == .recording {
-                // Red is the one state that must pop regardless of menu bar
-                // appearance — non-template with an explicit palette color.
-                let red = image.withSymbolConfiguration(
-                    config.applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
-                )
-                red?.isTemplate = false
-                return red
-            }
-            image.isTemplate = true
-            return image
-        }
-    }
-
     private static let idleIcon = StatusIcon.idle
     private static let recordingIcon = StatusIcon.recording
     private static let successIcon = StatusIcon.success
     private static let failureIcon = StatusIcon.failure
+    private static let transcribingIcon = StatusIcon.transcribing
+    private static let refiningIcon = StatusIcon.refining
     /// §3.1 cancel path: a second hotkey tap this soon after the recording
     /// started is treated as "cancel", not "stop and process" — a
     /// deliberately simple gesture (no separate key binding) since a real
@@ -114,7 +86,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the heading and the first row).
     private var usageMenuHost: NSHostingView<UsageMenuView>?
     private var usageRowsObserver: AnyCancellable?
-    private var lastErrorMenuItem: NSMenuItem?
+    /// Status card at the top of the menu (state, hotkey hint, stop/cancel
+    /// while recording, last error, most recent dictation).
+    private lazy var statusMenuModel = StatusMenuModel(recordingLimit: Int(Self.recordingMaxDuration))
+    private var statusHeaderHost: NSHostingView<StatusMenuHeaderView>?
+    private var statusHeaderObserver: AnyCancellable?
+    private var statusRenderer: StatusItemRenderer?
+    /// Ticks the card's recording clock while the menu is open.
+    private var menuClockTimer: Timer?
+    /// The processing lane's latest state (transcribing/refining), kept even
+    /// while a recording owns the icon so cancel/stop can fall back to it.
+    private var processingIcon: StatusIcon?
+    private var lastLoadedRecentID: UUID?
+    private var historyRecordObserver: NSObjectProtocol?
+    private var historyDeleteObserver: NSObjectProtocol?
     private var iconResetWorkItem: DispatchWorkItem?
     private let audioCapture = AudioCapture()
     private let textInserter = TextInserter()
@@ -460,6 +445,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--test-usage-views") {
             showUsagePreviewWindow()
         }
+        // Test-only: draw one menu-bar state without recording or a job
+        // (`--test-status-icon idle|recording|transcribing|refining|success|failure`),
+        // for window captures of the badge and the menu's status card.
+        if let index = arguments.firstIndex(of: "--test-status-icon"), index + 1 < arguments.count {
+            let states: [String: StatusIcon] = ["idle": .idle, "recording": .recording, "transcribing": .transcribing,
+                                                "refining": .refining, "success": .success, "failure": .failure]
+            // After the status item has been laid out (its frame is empty
+            // during launch, and the badge is placed from the button bounds).
+            if let state = states[arguments[index + 1]] { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+                drawStatus(state)
+                if state == .recording { statusMenuModel.recordingElapsed = 12 }
+                if state == .failure { setLastError("정제 서버가 응답하지 않아 원문을 붙여넣었습니다") }
+                // Screen rect (top-left origin) for `screencapture -R`: the
+                // status item's window isn't listed under this app's pid.
+                if let frame = statusItem?.button?.window?.frame, let screen = NSScreen.screens.first {
+                    let top = screen.frame.maxY - frame.maxY
+                    HwhisperLog.log("status icon: forced \(arguments[index + 1]) (test) rect=\(Int(frame.minX)),\(Int(top)),\(Int(frame.width)),\(Int(frame.height))")
+                }
+            } }
+        }
         // Test-only: open the real status menu 3s after launch (after the
         // usage rows have loaded — the order that clipped the rows) and close
         // it 5s later, logging the usage view's frame against its content.
@@ -472,6 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     MainActor.assumeIsolated {
                         guard let view = self?.usageMenuHost else { return }
                         HwhisperLog.log("status menu: usage view frame=\(Int(view.frame.height)) fitting=\(Int(view.fittingSize.height)) rows=\(UsageMonitor.shared.rows.count)")
+                        if let header = self?.statusHeaderHost {
+                            HwhisperLog.log("status menu: header view frame=\(Int(header.frame.height)) fitting=\(Int(header.fittingSize.height))")
+                        }
                     }
                 }
                 RunLoop.main.add(probe, forMode: .common)
@@ -670,17 +678,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.idle.image
+        statusRenderer = StatusItemRenderer(button: item.button)
 
         let menu = NSMenu()
-        // 브랜드 헤더: 앱 아이콘(먹×청자 심벌) + 워드마크 — 메뉴바 클릭
-        // 시점이 브랜드가 처음 보이는 접점이라는 피드백 반영.
-        let headerItem = NSMenuItem(title: "hwhisper", action: nil, keyEquivalent: "")
-        let appIcon = NSApp.applicationIconImage.copy() as? NSImage
-        appIcon?.size = NSSize(width: 20, height: 20)
-        headerItem.image = appIcon
+        // Status card: brand mark + what hwhisper is doing now and the next
+        // action (hotkey hint; stop/cancel while recording; the last error;
+        // the most recent dictation to copy). Replaces the plain name row and
+        // the separate "최근 오류" item.
+        statusMenuModel.onStop = { [weak self] in
+            self?.statusItem?.menu?.cancelTracking()
+            HwhisperLog.log("status menu: stop recording")
+            self?.stopCaptureAndEnqueue()
+        }
+        statusMenuModel.onCancel = { [weak self] in
+            self?.statusItem?.menu?.cancelTracking()
+            HwhisperLog.log("status menu: cancel recording")
+            self?.cancelCapture()
+        }
+        statusMenuModel.onCopyRecent = { [weak self] in
+            guard let self, let text = self.statusMenuModel.recent?.text else { return }
+            self.statusItem?.menu?.cancelTracking()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            HwhisperLog.log("status menu: copied recent dictation (\(text.count) chars)")
+        }
+        let headerItem = NSMenuItem()
+        let headerView = NSHostingView(rootView: StatusMenuHeaderView(model: statusMenuModel))
+        headerItem.view = headerView
+        statusHeaderHost = headerView
+        fitMenuView(headerView)
+        statusHeaderObserver = statusMenuModel.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let view = self?.statusHeaderHost else { return }
+                self?.fitMenuView(view)
+            }
         menu.addItem(headerItem)
         menu.addItem(.separator())
+        loadRecentDictation()
+        historyRecordObserver = NotificationCenter.default.addObserver(
+            forName: .hwhisperHistoryDidRecord, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadRecentDictation() }
+        }
+        historyDeleteObserver = NotificationCenter.default.addObserver(
+            forName: .hwhisperHistoryDidDelete, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadRecentDictation() }
+        }
 
         func symbolImage(_ name: String) -> NSImage? {
             let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -710,15 +755,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.image = symbolImage("gearshape")
         menu.addItem(settingsItem)
 
-        // Hidden until `setLastError` has something to show — surfaces the
-        // most recent capture/transcription/insertion failure so a user who
-        // missed the flashed icon (or a notification, if unauthorized) can
-        // still find out what went wrong via the menu (§4 M1 UX fix).
-        let errorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        errorItem.isHidden = true
-        lastErrorMenuItem = errorItem
-        menu.addItem(errorItem)
-
         // Usage rows (Orca-style), refreshed each time the menu opens.
         menu.addItem(.separator())
         let usageItem = NSMenuItem()
@@ -734,7 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(usageItem)
 
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit hwhisper", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "hwhisper 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.delegate = self
         item.menu = menu
 
@@ -774,36 +810,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         update()
     }
 
-    /// Sets the menu bar icon, optionally auto-reverting to the idle
-    /// waveform after `interval` — used so success/failure states are
-    /// visible but don't get stuck once the moment has passed.
-    private func setStatusIcon(_ symbol: StatusIcon, autoRevertAfter interval: TimeInterval? = nil) {
+    /// Sets the menu bar icon, optionally auto-reverting after `interval` —
+    /// used so success/failure states are visible but don't get stuck once
+    /// the moment has passed. Reverts to the processing state when a job is
+    /// still in flight, else to idle. `jobLane: false` is for events outside
+    /// the running job (mic failed to start, a queued job dropped): they
+    /// flash the icon but must not end the job's state.
+    private func setStatusIcon(_ symbol: StatusIcon, autoRevertAfter interval: TimeInterval? = nil, jobLane: Bool = true) {
+        if jobLane {
+            switch symbol {
+            case .transcribing, .refining: processingIcon = symbol
+            case .success, .failure, .idle: processingIcon = nil
+            case .recording: break
+            }
+        }
         // Recording-lane priority (see `showProcessingUI`): while capturing,
         // only the recording state may draw the icon.
         guard !isCapturing || symbol == Self.recordingIcon else { return }
         iconResetWorkItem?.cancel()
-        statusItem?.button?.image = symbol.image
+        drawStatus(symbol)
         guard let interval else { return }
         let workItem = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 // A revert scheduled before a recording started must not
-                // overwrite the live red recording icon.
+                // overwrite the live recording badge.
                 guard let self, !self.isCapturing else { return }
-                self.statusItem?.button?.image = StatusIcon.idle.image
+                self.drawStatus(self.processingIcon ?? .idle)
             }
         }
         iconResetWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: workItem)
     }
 
-    private func setLastError(_ message: String?) {
-        guard let errorItem = lastErrorMenuItem else { return }
-        if let message {
-            errorItem.title = "최근 오류: \(message)"
-            errorItem.isHidden = false
-        } else {
-            errorItem.isHidden = true
+    private func drawStatus(_ symbol: StatusIcon) {
+        if statusRenderer?.current != symbol { HwhisperLog.log("status icon: \(symbol)") }
+        statusRenderer?.apply(symbol)
+        statusMenuModel.phase = switch symbol {
+        case .recording: .recording
+        case .transcribing: .transcribing
+        case .refining: .refining
+        case .idle, .success, .failure: .idle
         }
+    }
+
+    private func setLastError(_ message: String?) {
+        statusMenuModel.lastError = message.map { "최근 오류: \($0)" }
     }
 
     /// Posts a system notification, but only after confirming authorization
@@ -1168,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let reason = describeCaptureError(error)
             HwhisperLog.log("failed to start audio capture: \(error)")
             setLastError(reason)
-            setStatusIcon(Self.failureIcon, autoRevertAfter: 2.5)
+            setStatusIcon(Self.failureIcon, autoRevertAfter: 2.5, jobLane: false)
             recordingIndicator.showFailure(reason)
             postNotification(title: "hwhisper: 녹음을 시작하지 못했습니다", body: reason)
         }
@@ -1242,7 +1293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = audioCapture.stop()
 
         HwhisperLog.log("recording cancelled")
-        setStatusIcon(Self.idleIcon)
+        setStatusIcon(processingIcon ?? Self.idleIcon)
         recordingIndicator.showCancelled()
         pipelineActor.transition(to: .idle)
     }
@@ -1264,7 +1315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard let snapshot = captureSnapshot else {
             HwhisperLog.log("no capture snapshot; dropping buffer")
-            setStatusIcon(Self.idleIcon)
+            setStatusIcon(processingIcon ?? Self.idleIcon, jobLane: false)
             recordingIndicator.hide()
             pipelineActor.transition(to: .idle)
             return
@@ -1277,6 +1328,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let jobID = UUID()
         let enqueuedAt = ContinuousClock.now
         HwhisperLog.log("job \(jobID) queued")
+        // The recording badge must not outlive the recording; show the job
+        // lane (an earlier job's state, or this one about to transcribe).
+        setStatusIcon(processingIcon ?? Self.transcribingIcon)
         let job = PipelineJob(
             id: jobID,
             run: { [weak self] in
@@ -1295,6 +1349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// mutate the shared icon/indicator/log state.
     private func processQueuedJob(buffer: PCMBuffer, snapshot: TargetContextSnapshot, enqueuedAt: ContinuousClock.Instant) async {
         pipelineActor.transition(to: .transcribing)
+        setStatusIcon(Self.transcribingIcon)
         showProcessingUI { recordingIndicator.showTranscribing() }
 
         let trimResult = EnergyVAD().trim(buffer)
@@ -1303,6 +1358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if trimResult.isEntirelySilent {
             HwhisperLog.log("VAD: entire recording is silence; skipping STT")
+            setStatusIcon(Self.idleIcon)   // outside the guard: clears the job state even mid-recording
             showProcessingUI { showNoSpeechWarning() }
             pipelineActor.transition(to: .idle)
             return
@@ -1357,6 +1413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let hasWords = trimmedText.contains { $0.isLetter || $0.isNumber }
             guard hasWords else {
                 HwhisperLog.log("no-speech guard: transcript had no words (\(result.text.count) chars); skipping insertion")
+                setStatusIcon(Self.idleIcon)
                 showProcessingUI { showNoSpeechWarning() }
                 pipelineActor.transition(to: .idle)
                 return
@@ -1389,7 +1446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let reason = "처리 대기열이 가득 차 오래된 녹음이 삭제되었습니다."
         HwhisperLog.log("job \(jobID) dropped: pipeline backpressure exceeded depth \(PipelineActor.maxQueueDepth)")
         setLastError(reason)
-        setStatusIcon(Self.failureIcon, autoRevertAfter: 2.5)
+        setStatusIcon(Self.failureIcon, autoRevertAfter: 2.5, jobLane: false)
         // Mirror on the pill too: if notifications are denied,
         // `postNotification` goes silent and a dropped recording would
         // otherwise be invisible (함정 7 — every other failure path already
@@ -1433,6 +1490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = RefinementSettings.model
         let style = RefinementSettings.refinementStyle
         let expectedSeconds = RefinementLatency.expectedSeconds(model: model, characters: rawText.count)
+        setStatusIcon(Self.refiningIcon)
         showProcessingUI { recordingIndicator.showRefining(expectedSeconds: expectedSeconds, structured: style == .structure) }
         // Only protect terms that actually appear in this transcript — a
         // term absent from the input, if listed as "keep this term", makes the
@@ -1615,6 +1673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
             if front != "com.apple.TextEdit" {
                 HwhisperLog.log("test run: front app is \(front), not TextEdit — insertion and history skipped")
+                setStatusIcon(Self.idleIcon)
                 pipelineActor.transition(to: .idle)
                 return
             }
@@ -1742,19 +1801,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         // Size for what's on screen now — a resize after the menu is open is
-        // ignored. The refresh below re-fits for the next open via the
-        // rows observer.
+        // ignored (함정 40). The refreshes below re-fit for the next open via
+        // the observers.
+        updateMenuRecordingClock()
+        if let header = statusHeaderHost { fitMenuView(header) }
         resizeUsageMenuView()
+        if isCapturing {
+            let tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateMenuRecordingClock() }
+            }
+            RunLoop.main.add(tick, forMode: .common)
+            menuClockTimer = tick
+        }
         Task { @MainActor in await UsageMonitor.shared.refresh() }
+        loadRecentDictation()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuClockTimer?.invalidate()
+        menuClockTimer = nil
     }
 }
 
 extension AppDelegate {
     func resizeUsageMenuView() {
         guard let view = usageMenuHost else { return }
+        fitMenuView(view)
+    }
+
+    func fitMenuView(_ view: NSView) {
         view.layoutSubtreeIfNeeded()
         let size = view.fittingSize
         if view.frame.size != size { view.setFrameSize(size) }
+    }
+
+    private func updateMenuRecordingClock() {
+        guard isCapturing, let startedAt = captureStartedAt else { return }
+        statusMenuModel.recordingElapsed = Int(startedAt.duration(to: .now).components.seconds)
+    }
+
+    /// Feeds the menu's "최근 받아쓰기" row. Loaded at launch, after every
+    /// recorded dictation, and on each menu open (for the next one — the
+    /// fetch is async and the open menu's size is already fixed).
+    func loadRecentDictation() {
+        let store = historyStore
+        Task { @MainActor [weak self] in
+            let latest = try? await store.search(query: "", limit: 1).first
+            guard let self, latest?.id != self.lastLoadedRecentID || latest == nil else { return }
+            self.lastLoadedRecentID = latest?.id
+            self.statusMenuModel.setRecent(latest)
+        }
     }
 }
 

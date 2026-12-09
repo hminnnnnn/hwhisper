@@ -18,6 +18,9 @@ extension Notification.Name {
     /// Posted by `AppDelegate` after a dictation is saved to history so an
     /// open history view refreshes live instead of requiring a reopen.
     static let hwhisperHistoryDidRecord = Notification.Name("hwhisperHistoryDidRecord")
+    /// Posted after the history tab deletes rows, so the status menu's
+    /// "최근 받아쓰기" row never offers to copy a deleted dictation.
+    static let hwhisperHistoryDidDelete = Notification.Name("hwhisperHistoryDidDelete")
 }
 
 // MARK: - Main window content
@@ -226,6 +229,7 @@ private struct HistoryListView: View {
         Task {
             do {
                 try await store.delete(id: item.id)
+                NotificationCenter.default.post(name: .hwhisperHistoryDidDelete, object: nil)
                 await reload()
             } catch {
                 HwhisperLog.log("history: delete failed: \(error)")
@@ -237,6 +241,7 @@ private struct HistoryListView: View {
         Task {
             do {
                 try await store.deleteAll()
+                NotificationCenter.default.post(name: .hwhisperHistoryDidDelete, object: nil)
                 await reload()
             } catch {
                 HwhisperLog.log("history: deleteAll failed: \(error)")
