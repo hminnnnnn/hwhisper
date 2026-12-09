@@ -26,7 +26,8 @@ bash scripts/release.sh <NEW_VERSION>
 이 스크립트가 하는 일 — 직접 반복하지 말 것:
 
 - **Preflight**: 버전 형식, 하향 방지, `main` 브랜치, `make-app.sh` 클린, 태그 중복(로컬·원격), `gh` 인증
-- **릴리스 게이트**(`release-gate.sh`) — 실패 시 중단. **건너뛰는 옵션은 없고, 만들지도 말 것**
+- **변경 영향 검사**(`scripts/impact.sh --run`) — 직전 릴리스 태그 이후 바뀐 파일이 건드리는 오프라인 테스트 훅만 실행(수 초). 실패 시 중단
+- **릴리스 게이트**(`release-gate.sh`, 실 API ~5-6분) — 실패 시 중단. **수동으로 건너뛰는 옵션은 없고, 만들지도 말 것.** 생략되는 경우는 하나뿐: 게이트가 실행하는 파일(`impact.sh`의 `GATE_INPUTS`)이 직전 릴리스와 같고 14일 이내 — 그 릴리스가 같은 입력으로 이미 통과했기 때문. 14일이 지나면 모델 드리프트 때문에 무조건 재실행. 의심스러우면 `HWHISPER_FULL_GATE=1`
 - `BUNDLE_VERSION` 치환 → `make-app.sh` → `make-dmg.sh`
 - **산출물 검증**: `Info.plist`의 `CFBundleShortVersionString`과 DMG 파일명이 실제로 새 버전인지 대조
 - **문서 동기화**: CLAUDE.md 2곳, BACKLOG.md 2곳의 버전·날짜 표기
@@ -93,3 +94,4 @@ tail -2 ~/Library/Logs/Hwhisper.log   # 새 버전으로 떴는지 확인
 - **게이트 실패가 `429`/`503`·"빈 출력/실패" 연속이면 품질 회귀가 아니라 한도·과부하다.** Gemini 무료 하루 500회는 사용자 앱과 같은 키 — 리셋(KST 17:00)을 기다리고, 그 사이 같은 키로 평가·재시도를 더 쌓지 말 것(함정 32). 실패 원인을 확인하기 전 재실행 반복 금지.
 - 릴리스 E2E(`scripts/e2e-pipeline-test.sh`)는 **사용 중인 Mac에서 실제 붙여넣기가 일어난다** — 사용자에게 먼저 알리고 돌릴 것(함정 39). 정리는 스크립트가 이번 실행의 id로만 한다(함정 35).
 - 정제 프롬프트나 정제 코드를 건드렸다면 `RefineSuite.swift`에 케이스를 추가해 커버리지를 유지한다.
+- **새 테스트 훅을 만들거나 정제 경로에 새 파일을 넣으면 `scripts/impact.sh`의 매핑(`checks_for`, `GATE_INPUTS`)에도 추가한다.** 매핑에 없는 파일은 빌드로만 검증되고, 정제기가 새 파일을 쓰는데 `GATE_INPUTS`에 없으면 게이트가 잘못 생략된다.
