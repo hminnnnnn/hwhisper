@@ -13,6 +13,10 @@ enum Brand {
     static let accent = Color(red: 0.275, green: 0.725, blue: 0.612)
     /// 밝은 청자 — 그라데이션 상단(#A5EEDC), 웨이브폼 하이라이트용.
     static let accentLight = Color(red: 0.647, green: 0.933, blue: 0.863)
+    /// Celadon for TEXT on the app's surfaces: the brand accent in dark, a
+    /// deeper celadon in light (the brand accent on the light paper is ~2:1 —
+    /// unreadable for small labels).
+    static let accentText = dynamic(dark: (0.275, 0.725, 0.612), light: (0.094, 0.451, 0.376))
 
     // MARK: - 적응형 그라운드 (다크: 먹 세계 / 라이트: 청자 종이)
     //

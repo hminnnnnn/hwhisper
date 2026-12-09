@@ -139,6 +139,8 @@ private struct HistoryListView: View {
     @State private var confirmingDeleteAll = false
     /// Row IDs whose "복사됨" feedback is currently showing.
     @State private var copiedIDs: Set<UUID> = []
+    /// Shows every card's pre-refinement transcript at once (persisted).
+    @AppStorage("historyShowsRaw") private var showsRawEverywhere = false
 
     private static let searchLimit = 300
 
@@ -164,17 +166,30 @@ private struct HistoryListView: View {
                     ContentUnavailableView.search(text: query)
                 }
             } else {
-                List(items) { item in
-                    HistoryRow(
-                        item: item,
-                        showsCopied: copiedIDs.contains(item.id),
-                        onCopy: { copy(item.insertedText, id: item.id) },
-                        onCopyRaw: { copy(item.rawText, id: item.id) },
-                        onDelete: { delete(item) }
-                    )
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
+                        ForEach(daySections, id: \.day) { section in
+                            Section {
+                                ForEach(section.items) { item in
+                                    HistoryCard(
+                                        item: item,
+                                        showsRawEverywhere: showsRawEverywhere,
+                                        copied: copiedKinds(item.id),
+                                        onCopy: { copy(item.insertedText, id: item.id, kind: .final) },
+                                        onCopyRaw: { copy(item.rawText, id: item.id, kind: .raw) },
+                                        onDelete: { delete(item) }
+                                    )
+                                }
+                            } header: {
+                                HistoryDayHeader(day: section.day, count: section.items.count)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: 860)
+                    .frame(maxWidth: .infinity)
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -182,6 +197,15 @@ private struct HistoryListView: View {
         .searchable(text: $query, placement: .toolbar, prompt: "히스토리 검색")
         .navigationTitle("히스토리")
         .toolbar {
+            ToolbarItem {
+                Toggle(isOn: $showsRawEverywhere) {
+                    Label(showsRawEverywhere ? "원본 함께 보는 중" : "원본 함께 보기", systemImage: showsRawEverywhere ? "eye.fill" : "eye")
+                        .labelStyle(.titleAndIcon)
+                }
+                .toggleStyle(.button)
+                .help("모든 기록에 정제 전 원본(받아쓴 그대로)을 함께 표시")
+                .disabled(items.isEmpty)
+            }
             ToolbarItem {
                 Button(role: .destructive) {
                     confirmingDeleteAll = true
@@ -216,12 +240,43 @@ private struct HistoryListView: View {
         }
     }
 
-    private func copy(_ text: String, id: UUID) {
+    /// Items grouped by local calendar day, newest first (the store already
+    /// returns them newest first).
+    private var daySections: [(day: Date, items: [HistoryItem])] {
+        let calendar = Calendar.current
+        var sections: [(day: Date, items: [HistoryItem])] = []
+        for item in items {
+            let day = calendar.startOfDay(for: item.createdAt)
+            if let last = sections.indices.last, sections[last].day == day {
+                sections[last].items.append(item)
+            } else {
+                sections.append((day: day, items: [item]))
+            }
+        }
+        return sections
+    }
+
+    /// Copy feedback is per card AND per text, so "원본 복사" never lights up
+    /// the final text's button.
+    private func copiedKinds(_ id: UUID) -> Set<HistoryCopyKind> {
+        Set(HistoryCopyKind.allCases.filter { copiedIDs.contains(copyKey(id, $0)) })
+    }
+
+    private func copyKey(_ id: UUID, _ kind: HistoryCopyKind) -> UUID {
+        // Stable derived key: flip the last byte for the raw variant.
+        guard kind == .raw else { return id }
+        var bytes = id.uuid
+        bytes.15 ^= 0xFF
+        return UUID(uuid: bytes)
+    }
+
+    private func copy(_ text: String, id: UUID, kind: HistoryCopyKind) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        copiedIDs.insert(id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            copiedIDs.remove(id)
+        let key = copyKey(id, kind)
+        copiedIDs.insert(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            copiedIDs.remove(key)
         }
     }
 
@@ -250,72 +305,111 @@ private struct HistoryListView: View {
     }
 }
 
-private struct HistoryRow: View {
-    let item: HistoryItem
-    let showsCopied: Bool
-    let onCopy: () -> Void
-    let onCopyRaw: () -> Void
-    let onDelete: () -> Void
+enum HistoryCopyKind: CaseIterable { case final, raw }
 
-    @State private var showsRaw = false
+/// Sticky day divider ("오늘", "어제", "12월 7일 (일)") so each card only
+/// needs its time, not the full date repeated on every row.
+private struct HistoryDayHeader: View {
+    let day: Date
+    let count: Int
 
-    private static let dateFormatter: DateFormatter = {
+    private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ko_KR")
-        formatter.dateFormat = "M월 d일 (E) HH:mm"
+        formatter.dateFormat = "M월 d일 (E)"
         return formatter
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(Self.dateFormatter.string(from: item.createdAt))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let appName {
-                    Text(appName)
+        HStack(spacing: 8) {
+            Text(verbatim: title).font(.subheadline.weight(.semibold))
+            Text(verbatim: "\(count)건").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+        .background(Brand.inkDeep)
+    }
+
+    private var title: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "오늘 · " + Self.formatter.string(from: day) }
+        if calendar.isDateInYesterday(day) { return "어제 · " + Self.formatter.string(from: day) }
+        return Self.formatter.string(from: day)
+    }
+}
+
+/// One dictation. The final text (what was pasted) is the card; the
+/// pre-refinement transcript is hidden unless asked for, and when shown it
+/// sits in its own labelled, differently-toned box with its own copy button
+/// — the two never share a truncation or a "복사" (user feedback 2026-12-09:
+/// the raw text read as a clipped continuation of the final text, and only
+/// the final text had a visible copy button).
+private struct HistoryCard: View {
+    let item: HistoryItem
+    let showsRawEverywhere: Bool
+    let copied: Set<HistoryCopyKind>
+    let onCopy: () -> Void
+    let onCopyRaw: () -> Void
+    let onDelete: () -> Void
+
+    @State private var expanded = false
+    @State private var showsRawHere = false
+    @State private var hovering = false
+
+    private static let collapsedLines = 6
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.dateFormat = "a h:mm"
+        return formatter
+    }()
+
+    private var wasRefined: Bool { item.refinedText != nil }
+    private var showsRaw: Bool { wasRefined && (showsRawEverywhere || showsRawHere) }
+    /// Rough "would this be cut at 6 lines" test — a measured version costs a
+    /// layout pass per card for little gain; long or multi-paragraph text is
+    /// exactly what gets cut.
+    private var isLong: Bool {
+        let text = item.insertedText
+        return text.count > 320 || text.filter(\.isNewline).count >= Self.collapsedLines - 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: wasRefined ? "최종 결과" : "결과 (정제 없이 원문 그대로)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(wasRefined ? Brand.accentText : .secondary)
+                Text(verbatim: item.insertedText)
+                    .font(.body)
+                    .lineSpacing(3)
+                    .foregroundStyle(Brand.inkText)
+                    .textSelection(.enabled)
+                    .lineLimit(expanded || !isLong ? nil : Self.collapsedLines)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isLong {
+                    Button(expanded ? "접기" : "전체 보기") { expanded.toggle() }
+                        .buttonStyle(.link)
                         .font(.caption)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(.quaternary, in: Capsule())
+                        .foregroundStyle(Brand.accentText)
                 }
-                outcomeBadge
-                Spacer()
-                Button {
-                    onCopy()
-                } label: {
-                    Label(showsCopied ? "복사됨" : "복사", systemImage: showsCopied ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                        // List 행 안의 borderless 버튼은 상위 .tint가 닿지
-                        // 않아 시스템 파랑으로 새는 것을 실화면에서 확인 —
-                        // 브랜드 청자를 직접 지정한다.
-                        .foregroundStyle(Brand.accent)
-                }
-                .buttonStyle(.borderless)
             }
 
-            Text(item.insertedText)
-                .font(.body)
-                .textSelection(.enabled)
-                .lineLimit(showsRaw ? nil : 4)
-
-            if item.refinedText != nil {
-                DisclosureGroup(isExpanded: $showsRaw) {
-                    Text(item.rawText)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                } label: {
-                    Text("정제 전 원본")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            if showsRaw {
+                rawBox
             }
         }
-        .padding(.vertical, 4)
+        .padding(14)
+        .background(Brand.inkRaise.opacity(hovering ? 0.9 : 0.6), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Brand.inkText.opacity(0.06)))
+        .onHover { hovering = $0 }
         .contextMenu {
-            Button("삽입된 텍스트 복사") { onCopy() }
-            if item.refinedText != nil {
+            Button("최종 결과 복사") { onCopy() }
+            if wasRefined {
                 Button("정제 전 원본 복사") { onCopyRaw() }
             }
             Divider()
@@ -323,8 +417,97 @@ private struct HistoryRow: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: Self.timeFormatter.string(from: item.createdAt))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            if let appName {
+                chip(appName, foreground: .secondary, background: Brand.inkText.opacity(0.08))
+            }
+            if wasRefined {
+                chip("정제됨", foreground: Brand.accentText, background: Brand.accent.opacity(0.14))
+            } else {
+                chip("원문 그대로", foreground: .secondary, background: Brand.inkText.opacity(0.08))
+            }
+            outcomeBadge
+            Text(verbatim: "\(item.insertedText.count)자")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 8)
+            if wasRefined && !showsRawEverywhere {
+                Button(showsRawHere ? "원본 숨기기" : "원본 보기") { showsRawHere.toggle() }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            copyButton(copied.contains(.final), title: "복사", action: onCopy)
+            Menu {
+                if wasRefined { Button("정제 전 원본 복사") { onCopyRaw() } }
+                Button("삭제", role: .destructive) { onDelete() }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("더 보기")
+        }
+    }
+
+    private var rawBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label {
+                    Text(verbatim: "정제 전 원본 · 받아쓴 그대로 (\(item.rawText.count)자)")
+                } icon: {
+                    Image(systemName: "waveform")
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                Spacer()
+                copyButton(copied.contains(.raw), title: "원본 복사", action: onCopyRaw)
+                    .controlSize(.small)
+            }
+            Text(verbatim: item.rawText)
+                .font(.callout)
+                .lineSpacing(2)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(Brand.inkDeep.opacity(0.7), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Brand.inkText.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
+    }
+
+    private func copyButton(_ isCopied: Bool, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(isCopied ? "복사됨" : title, systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isCopied ? Brand.onAccent : Brand.accentText)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(isCopied ? Brand.accent : Brand.accent.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.15), value: isCopied)
+    }
+
+    private func chip(_ text: String, foreground: some ShapeStyle, background: some ShapeStyle) -> some View {
+        Text(verbatim: text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(background, in: Capsule())
+    }
+
     /// Cached — see `AppNameResolver`. This runs in `body` for every visible
-    /// row, so the uncached LaunchServices lookup (0.7–10ms each) was the
+    /// card, so the uncached LaunchServices lookup (0.7–10ms each) was the
     /// history tab's scroll jank.
     private var appName: String? {
         guard let bundleID = item.targetBundleID else { return nil }
@@ -337,19 +520,9 @@ private struct HistoryRow: View {
         case "inserted":
             EmptyView()
         case "clipboard":
-            Text("클립보드")
-                .font(.caption2)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(.blue.opacity(0.15), in: Capsule())
-                .foregroundStyle(.blue)
+            chip("클립보드로", foreground: Color.blue, background: Color.blue.opacity(0.15))
         default:
-            Text("삽입 실패")
-                .font(.caption2)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(.orange.opacity(0.15), in: Capsule())
-                .foregroundStyle(.orange)
+            chip("삽입 실패", foreground: Brand.warningAmber, background: Brand.warningAmber.opacity(0.15))
         }
     }
 }
