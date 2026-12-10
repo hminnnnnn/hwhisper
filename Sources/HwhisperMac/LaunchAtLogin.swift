@@ -35,6 +35,7 @@ enum LaunchAtLogin {
         } else {
             try SMAppService.mainApp.unregister()
         }
+        UserDefaults.standard.set(on ? Bundle.main.bundlePath : nil, forKey: registeredPathKey)
         HwhisperLog.log("launch at login: \(on ? "registered" : "unregistered") (status=\(describe(status)))")
     }
 
@@ -44,6 +45,7 @@ enum LaunchAtLogin {
         guard isBundled, !HwhisperLog.isTestRun else { return }
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: defaultAppliedKey) else {
+            followMovedBundle()
             HwhisperLog.log("launch at login: status=\(describe(status))")
             return
         }
@@ -56,8 +58,28 @@ enum LaunchAtLogin {
         }
         do {
             try set(true)
+            defaults.set(Bundle.main.bundlePath, forKey: registeredPathKey)
         } catch {
             HwhisperLog.log("launch at login: default registration failed (\((error as NSError).code))")
+        }
+    }
+
+    private static let registeredPathKey = "launchAtLoginBundlePath"
+
+    /// The login item records the bundle's location. When the app moves
+    /// (dist/ → /Applications), re-register from here so the next login
+    /// starts this copy rather than a path that no longer exists.
+    private static func followMovedBundle() {
+        let defaults = UserDefaults.standard
+        let here = Bundle.main.bundlePath
+        guard isOn, defaults.string(forKey: registeredPathKey) != here else { return }
+        do {
+            try? SMAppService.mainApp.unregister()
+            try SMAppService.mainApp.register()
+            defaults.set(here, forKey: registeredPathKey)
+            HwhisperLog.log("launch at login: re-registered after the app moved (status=\(describe(status)))")
+        } catch {
+            HwhisperLog.log("launch at login: re-registration after move failed (\((error as NSError).code))")
         }
     }
 

@@ -133,7 +133,8 @@ printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 # both "hw…" and "휘스…" find the app; other languages keep "hwhisper".
 mkdir -p "$RESOURCES_DIR/en.lproj" "$RESOURCES_DIR/ko.lproj"
 printf '"CFBundleDisplayName" = "hwhisper";\n' > "$RESOURCES_DIR/en.lproj/InfoPlist.strings"
-printf '"CFBundleDisplayName" = "hwhisper 휘스퍼";\n' > "$RESOURCES_DIR/ko.lproj/InfoPlist.strings"
+# CFBundleName too: some launchers index it instead of the display name.
+printf '"CFBundleDisplayName" = "hwhisper 휘스퍼";\n"CFBundleName" = "hwhisper 휘스퍼";\n' > "$RESOURCES_DIR/ko.lproj/InfoPlist.strings"
 
 # KeyboardShortcuts ships a resource bundle (Recorder UI localization). Copy
 # it into Contents/Resources if the release build produced one, so the

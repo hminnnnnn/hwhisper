@@ -155,7 +155,7 @@ $(printf '\033[32m==> 기계적 단계 완료 — v%s 배포 준비됨\033[0m' "
   3. git push origin main && git push origin v$NEW
   4. gh release create v$NEW $DMG --title "hwhisper v$NEW" --notes "<릴리스 노트>"
   5. 검증: gh release view v$NEW --json tagName,isDraft,assets
-  6. 앱 재실행: pkill -f "Hwhisper.app/Contents/MacOS/Hwhisper"; open dist/Hwhisper.app
+  6. 앱 재실행: bash scripts/install-local.sh (/Applications에 설치)
 
   베타 다운로드 페이지는 GitHub Releases 를 직접 읽으므로 별도 조치 불필요.
   (CLAUDE.md·BACKLOG.md 는 gitignore 라 커밋 대상이 아님 — 위에서 이미 갱신됨)
