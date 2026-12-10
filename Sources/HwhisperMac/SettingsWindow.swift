@@ -69,6 +69,11 @@ struct SettingsView: View {
     @State private var languageMode: RecognitionLanguageMode = .current
     @State private var soundFeedbackEnabled = SoundFeedbackSettings.isEnabled
     @State private var historyEnabled = HistorySettings.isEnabled
+    // Read from the system each time the view appears: the user can also
+    // change it in System Settings > Login Items.
+    @State private var launchAtLogin = LaunchAtLogin.isOn
+    @State private var launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+    @State private var launchAtLoginError: String?
 
     @State private var refinementEnabled = RefinementSettings.isEnabled
     @State private var provider = RefinementSettings.provider
@@ -148,6 +153,42 @@ struct SettingsView: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            }
+
+            if LaunchAtLogin.isAvailable {
+                Section {
+                    Toggle("로그인 시 자동 실행", isOn: Binding(
+                        get: { launchAtLogin },
+                        set: { newValue in
+                            do {
+                                try LaunchAtLogin.set(newValue)
+                                launchAtLoginError = nil
+                            } catch {
+                                launchAtLoginError = "변경하지 못했습니다. 시스템 설정 > 일반 > 로그인 항목에서 직접 바꿔 주세요."
+                                HwhisperLog.log("launch at login: toggle failed (\((error as NSError).code))")
+                            }
+                            launchAtLogin = LaunchAtLogin.isOn
+                            launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+                        }
+                    ))
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Mac을 켜거나 다시 로그인하면 hwhisper가 메뉴 막대에 자동으로 뜹니다. 창은 열리지 않습니다.")
+                        if launchAtLoginNeedsApproval || launchAtLoginError != nil {
+                            Text(launchAtLoginError ?? "시스템 설정에서 허용이 꺼져 있어 아직 자동 실행되지 않습니다.")
+                                .foregroundStyle(Brand.warningAmber)
+                            Button("로그인 항목 설정 열기") { LaunchAtLogin.openSystemSettings() }
+                                .buttonStyle(.link)
+                                .foregroundStyle(Brand.accentText)
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+                .onAppear {
+                    launchAtLogin = LaunchAtLogin.isOn
+                    launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+                }
             }
 
             Section {

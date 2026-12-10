@@ -107,6 +107,10 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <true/>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>LSHasLocalizedDisplayName</key>
+    <true/>
 </dict>
 </plist>
 PLIST
@@ -121,6 +125,15 @@ else
 fi
 
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
+
+# Localized display name. Spotlight searches only the name for the system's
+# current language (verified with probe bundles: a Korean name under ja.lproj
+# is not found on a ko Mac), and that same name is what Finder, Spotlight
+# results and Login Items show. Korean Macs therefore get "hwhisper 휘스퍼" so
+# both "hw…" and "휘스…" find the app; other languages keep "hwhisper".
+mkdir -p "$RESOURCES_DIR/en.lproj" "$RESOURCES_DIR/ko.lproj"
+printf '"CFBundleDisplayName" = "hwhisper";\n' > "$RESOURCES_DIR/en.lproj/InfoPlist.strings"
+printf '"CFBundleDisplayName" = "hwhisper 휘스퍼";\n' > "$RESOURCES_DIR/ko.lproj/InfoPlist.strings"
 
 # KeyboardShortcuts ships a resource bundle (Recorder UI localization). Copy
 # it into Contents/Resources if the release build produced one, so the

@@ -78,7 +78,7 @@ checks_for() {
     Sources/HwhisperCore/SpeechRecognizer.swift|Sources/HwhisperCore/VAD.swift|\
     Sources/HwhisperCore/WhisperKitRecognizer.swift|\
     Sources/HwhisperMac/AppDelegate.swift|Sources/HwhisperMac/AgentDriver.swift|Sources/HwhisperMac/AppNameResolver.swift|\
-    Sources/HwhisperMac/AudioCapture.swift|Sources/HwhisperMac/BrandTheme.swift|\
+    Sources/HwhisperMac/AudioCapture.swift|Sources/HwhisperMac/BrandTheme.swift|Sources/HwhisperMac/LaunchAtLogin.swift|\
     Sources/HwhisperMac/CredentialStore.swift|Sources/HwhisperMac/KeychainHelper.swift|\
     Sources/HwhisperMac/Logging.swift|Sources/HwhisperMac/main.swift|Sources/HwhisperMac/MainWindow.swift|\
     Sources/HwhisperMac/OnboardingWindow.swift|Sources/HwhisperMac/RecordingIndicator.swift|\

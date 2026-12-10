@@ -281,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppTheme.apply()   // 저장된 화면 테마(다크/라이트)를 창 표시 전에 반영
         installStandardMenu()
         setUpStatusItem()
+        LaunchAtLogin.applyDefaultIfNeeded()
 
         pipelineActor.onTransition = { old, new in
             HwhisperLog.log("state: \(old) → \(new)")
