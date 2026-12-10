@@ -92,7 +92,7 @@ gh release view vX.Y.Z --json tagName,isDraft,assets -q '{tag:.tagName,draft:.is
 ### 6. 앱 재실행
 
 ```bash
-pkill -f "Hwhisper.app/Contents/MacOS/Hwhisper"; open -g dist/Hwhisper.app
+bash scripts/install-local.sh   # /Applications로 옮겨 재실행 (Raycast·로그인 항목이 이 경로를 씀)
 tail -2 ~/Library/Logs/Hwhisper.log   # 새 버전으로 떴는지 확인
 bash scripts/install-remote.sh macmini   # 맥미니: 설치·실행·단축키 활성 확인
 ```
