@@ -69,6 +69,7 @@ struct SettingsView: View {
     @State private var languageMode: RecognitionLanguageMode = .current
     @State private var soundFeedbackEnabled = SoundFeedbackSettings.isEnabled
     @State private var historyEnabled = HistorySettings.isEnabled
+    @AppStorage("settingsTab") private var tab: SettingsTab = .general
     // Read from the system each time the view appears: the user can also
     // change it in System Settings > Login Items.
     @State private var launchAtLogin = LaunchAtLogin.isOn
@@ -90,32 +91,121 @@ struct SettingsView: View {
     @State private var editingKey = false
 
     var body: some View {
-        Form {
-            Section {
-                Picker("화면 테마:", selection: $themeMode) {
-                    ForEach(ThemeMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
+        VStack(spacing: 0) {
+            SettingsTabBar(selection: $tab)
+                .padding(.horizontal, 20)
+                .padding(.top, embedded ? 2 : 14)
+                .padding(.bottom, 2)
+            Form {
+                switch tab {
+                case .general: generalTab
+                case .dictation: dictationTab
+                case .refinement: refinementTab
+                case .usage: usageTab
+                }
+            }
+            .formStyle(.grouped)
+            // 메인 창(먹 그라운드)에 임베드될 때는 Form의 시스템 배경을 걷어
+            // 잉크가 비치게 하고, 섹션 카드만 떠 있게 둔다.
+            .scrollContentBackground(embedded ? .hidden : .automatic)
+        }
+        .tint(Brand.accent)
+        .frame(
+            width: embedded ? nil : 520,
+            height: embedded ? nil : 640
+        )
+        .onAppear {
+            apiKey = RefinementSettings.apiKey(for: provider) ?? ""
+        }
+    }
+
+    // MARK: - 일반
+
+    @ViewBuilder private var generalTab: some View {
+        Section {
+            Picker(selection: $themeMode) {
+                ForEach(ThemeMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            } label: {
+                SettingLabel("화면 테마", "다크는 먹빛 배경, 라이트는 밝은 청자 종이 배경입니다. 열려 있는 모든 창에 바로 적용됩니다.")
+            }
+            .pickerStyle(.segmented)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: themeMode) { _, newValue in
+                AppTheme.current = newValue
+            }
+        } header: {
+            SettingsHeader("화면")
+        }
+
+        Section {
+            if LaunchAtLogin.isAvailable {
+                Toggle(isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { newValue in
+                        do {
+                            try LaunchAtLogin.set(newValue)
+                            launchAtLoginError = nil
+                        } catch {
+                            launchAtLoginError = "변경하지 못했습니다. 시스템 설정 > 일반 > 로그인 항목에서 직접 바꿔 주세요."
+                            HwhisperLog.log("launch at login: toggle failed (\((error as NSError).code))")
+                        }
+                        launchAtLogin = LaunchAtLogin.isOn
+                        launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        SettingLabel("로그인 시 자동 실행", "Mac을 켜면 메뉴 막대에 자동으로 뜹니다. 창은 열리지 않습니다.")
+                        if launchAtLoginNeedsApproval || launchAtLoginError != nil {
+                            Text(launchAtLoginError ?? "시스템 설정에서 허용이 꺼져 있어 아직 자동 실행되지 않습니다.")
+                                .font(.callout)
+                                .foregroundStyle(Brand.warningAmber)
+                            Button("로그인 항목 설정 열기") { LaunchAtLogin.openSystemSettings() }
+                                .buttonStyle(.link)
+                                .font(.callout)
+                                .foregroundStyle(Brand.accentText)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .onChange(of: themeMode) { _, newValue in
-                    AppTheme.current = newValue
+                .onAppear {
+                    launchAtLogin = LaunchAtLogin.isOn
+                    launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
                 }
-            } footer: {
-                Text("라이트 모드는 밝은 청자 종이 배경에 어두운 글씨로, 다크 모드는 먹빛 배경에 밝은 글씨로 표시합니다. 변경하면 열려 있는 모든 창에 바로 적용됩니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
 
-            Section {
-                Picker("단축키 방식:", selection: $hotkeyMode) {
-                    ForEach(HotkeyMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
+            Toggle(isOn: $soundFeedbackEnabled) {
+                SettingLabel("사운드 피드백", "녹음 시작·끝을 짧은 소리로 알립니다.")
+            }
+            .onChange(of: soundFeedbackEnabled) { _, newValue in
+                SoundFeedbackSettings.isEnabled = newValue
+            }
+
+            Toggle(isOn: $historyEnabled) {
+                SettingLabel("히스토리 저장", "받아쓴 결과를 이 Mac에만 저장해 히스토리 탭에서 검색·복사합니다. 외부로 보내지 않습니다.")
+            }
+            .onChange(of: historyEnabled) { _, newValue in
+                HistorySettings.isEnabled = newValue
+            }
+        } header: {
+            SettingsHeader("앱 동작")
+        }
+    }
+
+    // MARK: - 받아쓰기
+
+    @ViewBuilder private var dictationTab: some View {
+        Section {
+            Picker(selection: $hotkeyMode) {
+                ForEach(HotkeyMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
-                .onChange(of: hotkeyMode) { _, newValue in
-                    HotkeyMode.current = newValue
-                }
+            } label: {
+                SettingLabel("단축키 방식")
+            }
+            .onChange(of: hotkeyMode) { _, newValue in
+                HotkeyMode.current = newValue
+            }
 
                 if hotkeyMode == .combination {
                     // Custom recorder instead of `KeyboardShortcuts.Recorder`:
@@ -133,7 +223,7 @@ struct SettingsView: View {
                 if hotkeyMode == .singleKeyCustom {
                     SingleKeyRecorderRow()
                 }
-            } footer: {
+
                 Group {
                     switch hotkeyMode {
                     case .combination:
@@ -151,94 +241,51 @@ struct SettingsView: View {
                         Text(verbatim: "원하는 키를 직접 지정합니다 — 보조키(⌘/⌥/⌃/⇧ 좌·우, fn)와 함수키를 쓸 수 있습니다. 일반 문자·숫자·방향키·Return 등은 타이핑/이동과 충돌해 지원하지 않습니다(선택 시 안내가 표시됩니다). 지정한 키를 짧게 탭하면 녹음이 시작/종료됩니다.")
                     }
                 }
-                .font(.footnote)
+                .font(.callout)
                 .foregroundStyle(.secondary)
-            }
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            SettingsHeader("단축키")
+        }
 
-            if LaunchAtLogin.isAvailable {
-                Section {
-                    Toggle("로그인 시 자동 실행", isOn: Binding(
-                        get: { launchAtLogin },
-                        set: { newValue in
-                            do {
-                                try LaunchAtLogin.set(newValue)
-                                launchAtLoginError = nil
-                            } catch {
-                                launchAtLoginError = "변경하지 못했습니다. 시스템 설정 > 일반 > 로그인 항목에서 직접 바꿔 주세요."
-                                HwhisperLog.log("launch at login: toggle failed (\((error as NSError).code))")
-                            }
-                            launchAtLogin = LaunchAtLogin.isOn
-                            launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
-                        }
-                    ))
-                } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Mac을 켜거나 다시 로그인하면 hwhisper가 메뉴 막대에 자동으로 뜹니다. 창은 열리지 않습니다.")
-                        if launchAtLoginNeedsApproval || launchAtLoginError != nil {
-                            Text(launchAtLoginError ?? "시스템 설정에서 허용이 꺼져 있어 아직 자동 실행되지 않습니다.")
-                                .foregroundStyle(Brand.warningAmber)
-                            Button("로그인 항목 설정 열기") { LaunchAtLogin.openSystemSettings() }
-                                .buttonStyle(.link)
-                                .foregroundStyle(Brand.accentText)
-                        }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        Section {
+            Picker(selection: $languageMode) {
+                ForEach(RecognitionLanguageMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
-                .onAppear {
-                    launchAtLogin = LaunchAtLogin.isOn
-                    launchAtLoginNeedsApproval = LaunchAtLogin.needsApproval
-                }
+            } label: {
+                SettingLabel("인식 언어", "영어로 말했는데 한국어로 잘못 나오면 '영어'를 고르세요. '자동'은 한국어를 우선 인식합니다.")
             }
-
-            Section {
-                Toggle("사운드 피드백", isOn: $soundFeedbackEnabled)
-                    .onChange(of: soundFeedbackEnabled) { _, newValue in
-                        SoundFeedbackSettings.isEnabled = newValue
-                    }
-            } footer: {
-                Text("녹음 시작/종료 시 짧은 소리로 알려줍니다. 화면을 보지 않아도 인지할 수 있습니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            .onChange(of: languageMode) { _, newValue in
+                RecognitionLanguageMode.current = newValue
             }
+        } header: {
+            SettingsHeader("음성 인식")
+        }
+    }
 
-            Section {
-                Toggle("히스토리 저장", isOn: $historyEnabled)
-                    .onChange(of: historyEnabled) { _, newValue in
-                        HistorySettings.isEnabled = newValue
-                    }
-            } footer: {
-                Text("딕테이션 결과(원본/정제본)를 이 Mac에만 저장합니다. 메뉴 막대 > hwhisper 열기 > 히스토리에서 검색·복사할 수 있고, 외부로 전송되지 않습니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+    // MARK: - 정제
+
+    @ViewBuilder private var refinementTab: some View {
+        Section {
+            Toggle(isOn: $refinementEnabled) {
+                SettingLabel("정제 사용", "받아쓴 글에서 군말을 지우고 문장부호·띄어쓰기를 고칩니다. 글자만 선택한 공급자로 보내고, 음성은 어떤 경우에도 보내지 않습니다. 실패하면 원래 받아쓴 글이 그대로 들어갑니다.")
             }
-
-            Section {
-                Picker("인식 언어:", selection: $languageMode) {
-                    ForEach(RecognitionLanguageMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .onChange(of: languageMode) { _, newValue in
-                    RecognitionLanguageMode.current = newValue
-                }
-            } footer: {
-                Text("영어로 말했는데 한국어로 잘못 인식된다면 '영어'를 선택하세요. '자동'은 현재 한국어를 우선 인식합니다 — 완전한 자동 언어 감지는 아직 지원되지 않습니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            .onChange(of: refinementEnabled) { _, newValue in
+                RefinementSettings.isEnabled = newValue
             }
+        } header: {
+            SettingsHeader("텍스트 정제")
+        }
 
+        if refinementEnabled {
             Section {
-                Toggle("정제 사용", isOn: $refinementEnabled)
-                    .onChange(of: refinementEnabled) { _, newValue in
-                        RefinementSettings.isEnabled = newValue
-                    }
-
-                if refinementEnabled {
-                    Picker("정제 강도:", selection: $refinementStyle) {
+                    Picker(selection: $refinementStyle) {
                         ForEach(RefinementStyle.allCases, id: \.self) { style in
                             Text(style.displayName).tag(style)
                         }
+                    } label: {
+                        SettingLabel("정리 강도")
                     }
                     .onChange(of: refinementStyle) { _, newValue in
                         RefinementSettings.refinementStyle = newValue
@@ -246,22 +293,29 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 7) {
                         Text("‘다듬기 + 구조화’는 다듬기를 그대로 포함하고, 여기에 항목이 여럿이면 번호 목록으로 정리하는 단계가 더해집니다. (필러 제거·문장부호 교정·말투 유지는 두 방식 공통)")
-                            .font(.footnote)
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                         DisclosureGroup(isExpanded: $showStyleExamples) {
                             styleExamples
                         } label: {
                             Text(showStyleExamples ? "예시 숨기기" : "예시 보기")
-                                .font(.footnote.weight(.medium))
+                                .font(.callout.weight(.medium))
                                 .foregroundStyle(Brand.accent)
                         }
                         .tint(Brand.accent)
                     }
 
-                    Picker("프로바이더:", selection: $provider) {
+            } header: {
+                SettingsHeader("정리 방식")
+            }
+
+            Section {
+                    Picker(selection: $provider) {
                         ForEach(RefinerProvider.allCases, id: \.self) { p in
                             Text(p.displayName).tag(p)
                         }
+                    } label: {
+                        SettingLabel("AI 공급자")
                     }
                     .onChange(of: provider) { _, newValue in
                         RefinementSettings.provider = newValue
@@ -283,14 +337,16 @@ struct SettingsView: View {
                                 TextField("모델명:", text: $model)
                                     .onChange(of: model) { _, v in RefinementSettings.model = v }
                                 Button("목록에서 선택") { customModelEntry = false }
-                                    .font(.footnote)
+                                    .font(.callout)
                             }
                         } else {
-                            Picker("모델:", selection: $model) {
+                            Picker(selection: $model) {
                                 ForEach(modelChoices, id: \.id) { c in
                                     Text(c.id).tag(c.id)
                                 }
                                 Text("직접 입력…").tag("__custom__")
+                            } label: {
+                                SettingLabel("모델")
                             }
                             .onChange(of: model) { _, v in
                                 if v == "__custom__" { model = RefinementSettings.model; customModelEntry = true }
@@ -314,14 +370,14 @@ struct SettingsView: View {
                             }
                             if provider == .gemini {
                                 Text("받아쓰기 정제엔 경량 flash 계열이 빠르고 무료 한도에 넉넉해, 기본값이 이 작업에 적합합니다.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundStyle(.secondary)
                             } else if provider == .openai {
                                 Text(verbatim: "gpt-6.1-terra는 필러를 지우고 목록·단락으로 확실히 정리하면서 말투와 내용을 지킵니다(실사용 받아쓰기 92건 비교). 대신 4~15초가 걸려, 정리하는 동안 진행 상황을 보여 줍니다. ChatGPT 구독의 API 크레딧이나 유료 키를 씁니다.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
                             if provider.allowsCrossProviderFailover {
                                 Text(verbatim: "정제에 실패하면 키가 등록된 다른 클라우드 공급자로 자동 전환합니다. 받아쓴 글이 그 공급자에게도 전송될 수 있습니다.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -356,7 +412,7 @@ struct SettingsView: View {
                                         .font(.callout).foregroundStyle(.green)
                                     Spacer()
                                     Button("변경") { editingKey = true }
-                                        .font(.footnote)
+                                        .font(.callout)
                                 }
                             }
                             HStack(spacing: 12) {
@@ -380,39 +436,26 @@ struct SettingsView: View {
                             }
                         } else {
                             Text("Ollama 로컬 서버는 API 키가 필요 없습니다 (localhost에서 직접 실행 중이어야 합니다).")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
-                }
             } header: {
-                Text("텍스트 정제")
-            } footer: {
-                Text("정제를 켜면 받아쓰기 결과에서 필러 워드 제거, 문장부호/띄어쓰기 교정을 거친 \"정제된 텍스트만\" 선택한 프로바이더로 전송됩니다. 음성(오디오)은 어떤 경우에도 외부로 전송되지 않습니다. 정제가 실패하거나 시간 초과되면 원본 받아쓰기 텍스트가 그대로 삽입됩니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
-                UsageCardView()
-            } header: {
-                Text("정제 사용량")
-            } footer: {
-                Text(verbatim: "이 Mac에서 이 앱이 보낸 정제 요청을 직접 셉니다(받아쓴 내용은 저장하지 않고 토큰 수만 기록). 금액은 정가 기준 추정입니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                SettingsHeader("AI 공급자 · 모델")
             }
         }
-        .formStyle(.grouped)
-        // 메인 창(먹 그라운드)에 임베드될 때는 Form의 시스템 배경을 걷어
-        // 잉크가 비치게 하고, 섹션 카드만 떠 있게 둔다.
-        .scrollContentBackground(embedded ? .hidden : .automatic)
-        .tint(Brand.accent)
-        .frame(
-            width: embedded ? nil : 480,
-            height: embedded ? nil : (hotkeyMode == .combination ? 760 : 740)
-        )
-        .onAppear {
-            apiKey = RefinementSettings.apiKey(for: provider) ?? ""
+    }
+
+    // MARK: - 사용량
+
+    @ViewBuilder private var usageTab: some View {
+        Section {
+            UsageCardView()
+        } header: {
+            SettingsHeader("정제 사용량")
+        } footer: {
+            Text(verbatim: "이 Mac에서 이 앱이 보낸 정제 요청을 직접 셉니다(받아쓴 내용은 저장하지 않고 토큰 수만 기록). 금액은 정가 기준 추정입니다.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -729,5 +772,96 @@ final class SettingsWindowController {
 
         NSApp.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
+    }
+}
+
+// MARK: - Settings layout pieces
+
+/// Settings split into tabs (2026-12-10, user feedback: one long column of
+/// eight cards, each with a paragraph of small print, read as a blur).
+enum SettingsTab: String, CaseIterable {
+    case general, dictation, refinement, usage
+
+    var title: String {
+        switch self {
+        case .general: "일반"
+        case .dictation: "받아쓰기"
+        case .refinement: "정제"
+        case .usage: "사용량"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .dictation: "mic"
+        case .refinement: "wand.and.stars"
+        case .usage: "chart.bar"
+        }
+    }
+}
+
+private struct SettingsTabBar: View {
+    @Binding var selection: SettingsTab
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
+                let selected = tab == selection
+                Button {
+                    selection = tab
+                } label: {
+                    Label(tab.title, systemImage: tab.symbol)
+                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(selected ? Brand.accentText : .secondary)
+                        .background(
+                            Capsule().fill(selected ? Brand.accent.opacity(0.18) : .clear)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// A row's title with its explanation directly under it — the explanation
+/// used to sit in a section footer, detached from the control it explains.
+private struct SettingLabel: View {
+    let title: String
+    let detail: String?
+
+    init(_ title: String, _ detail: String? = nil) {
+        self.title = title
+        self.detail = detail
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: title)
+                .font(.system(size: 14, weight: .medium))
+            if let detail {
+                Text(verbatim: detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct SettingsHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(verbatim: title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.secondary)
     }
 }
