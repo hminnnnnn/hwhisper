@@ -126,15 +126,12 @@ fi
 
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 
-# Localized display name. Spotlight searches only the name for the system's
-# current language (verified with probe bundles: a Korean name under ja.lproj
-# is not found on a ko Mac), and that same name is what Finder, Spotlight
-# results and Login Items show. Korean Macs therefore get "hwhisper 휘스퍼" so
-# both "hw…" and "휘스…" find the app; other languages keep "hwhisper".
+# Shown name is "hwhisper" in every language (the folder is Hwhisper.app, so
+# Finder needs a localized display name to show it lowercase). The Korean
+# spelling is a search keyword instead — see the step after signing.
 mkdir -p "$RESOURCES_DIR/en.lproj" "$RESOURCES_DIR/ko.lproj"
 printf '"CFBundleDisplayName" = "hwhisper";\n' > "$RESOURCES_DIR/en.lproj/InfoPlist.strings"
-# CFBundleName too: some launchers index it instead of the display name.
-printf '"CFBundleDisplayName" = "hwhisper 휘스퍼";\n"CFBundleName" = "hwhisper 휘스퍼";\n' > "$RESOURCES_DIR/ko.lproj/InfoPlist.strings"
+printf '"CFBundleDisplayName" = "hwhisper";\n' > "$RESOURCES_DIR/ko.lproj/InfoPlist.strings"
 
 # KeyboardShortcuts ships a resource bundle (Recorder UI localization). Copy
 # it into Contents/Resources if the release build produced one, so the
@@ -172,6 +169,17 @@ else
     echo "    to create a stable identity and avoid this."
     codesign --force --deep --sign - "$APP_DIR"
 fi
+
+# Search keyword "휘스퍼" without renaming the app. Spotlight's name search
+# covers only the display name for the current language (probe bundles: a
+# Korean name under ja.lproj was not found on a ko Mac), but its keyword
+# search covers kMDItemKeywords, set here as a metadata xattr on the bundle
+# ("휘스" found the probe). After signing: an xattr on the bundle root is
+# outside the seal (codesign --verify --deep --strict passes), and ditto /
+# Finder copies carry it into the DMG and /Applications. Launchers with their
+# own app index (Raycast, Alfred) don't read it — they need an alias there.
+KEYWORDS_HEX=$(/usr/bin/python3 -c 'import plistlib; print(plistlib.dumps(["휘스퍼", "hwhisper"], fmt=plistlib.FMT_BINARY).hex())')
+xattr -wx com.apple.metadata:kMDItemKeywords "$KEYWORDS_HEX" "$APP_DIR"
 
 echo "==> Done: $APP_DIR"
 echo ""
