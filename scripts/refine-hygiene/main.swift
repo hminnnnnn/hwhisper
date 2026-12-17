@@ -113,12 +113,12 @@ func run() async {
         check("S6 봉투 code/message 통과", m.contains("HTTP 404") && m.contains("model not found here"), detail: m)
     }
 
-    // S7: 청크 경로 열화 — >2400자, "ZZFAIL" 포함 청크만 500 → 부분 raw 폴백 + diagnosticLog
+    // S7: 청크 경로 열화 — >chunkCharBudget(4800)자, "ZZFAIL" 포함 청크만 500 → 부분 raw 폴백 + diagnosticLog
     do {
         let sentence = "이 문장은 청크 분할 검증을 위해 반복되는 평범한 한국어 문장입니다. "
-        var long = String(repeating: sentence, count: 60)   // ~2,100자
+        var long = String(repeating: sentence, count: 120)  // ~4,200자
         long += "ZZFAIL 이 표식이 든 청크는 스텁이 오백으로 거절합니다. "
-        long += String(repeating: sentence, count: 20)      // 총 ~2,900자 → 2청크
+        long += String(repeating: sentence, count: 40)      // 총 ~5,700자 → 2청크
         nonisolated(unsafe) var captured: [String] = []
         let refiner = OpenAICompatibleRefiner(config: .init(
             endpoint: stub, model: "selective", apiKey: "k", timeout: 15, style: .structure, dialect: .classic,

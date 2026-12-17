@@ -450,7 +450,11 @@ if #available(macOS 26.0, *) {
 } else {
     print("AppleSpeechRecognizer (B1) skipped: requires macOS 26.0+")
 }
-engines.append(("WhisperKitRecognizer (B2, large-v3-turbo)", WhisperKitRecognizer()))
+// HWHISPER_EVAL_ENGINES=apple skips WhisperKit: on Apple Silicon + macOS 26
+// the app never reaches it, and its first long-audio pass takes ~17 minutes.
+if ProcessInfo.processInfo.environment["HWHISPER_EVAL_ENGINES"] != "apple" {
+    engines.append(("WhisperKitRecognizer (B2, large-v3-turbo)", WhisperKitRecognizer()))
+}
 
 let arguments = CommandLine.arguments
 if arguments.contains("--refine-failover-test") {

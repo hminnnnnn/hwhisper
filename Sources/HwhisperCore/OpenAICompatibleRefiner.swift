@@ -461,7 +461,13 @@ public final class OpenAICompatibleRefiner: TextRefiner {
     /// the 300s recording cap: simulation puts the worst realistic 5-minute
     /// transcript at ~2,318 chars, so chunking survives only as a safety net
     /// for pathologically fast speech.
-    static let chunkCharBudget = 2400
+    ///
+    /// 4800 since the recording cap went to 600s (2026-12-17): a 10-minute
+    /// transcript is ~3,600 chars at the fastest speech in this app's history,
+    /// and must stay one call so a list spanning the recording keeps its
+    /// numbering. Output stays far below the token ceiling (0.46 tok/char ⇒
+    /// ~2,200 tokens for 4,800 chars).
+    static let chunkCharBudget = 4800
     /// Concurrent chunk requests — bounded to avoid free-tier rate-limit bursts
     /// while keeping wall-clock ≈ ceil(chunks / chunkConcurrency) calls.
     public static let chunkConcurrency = 4

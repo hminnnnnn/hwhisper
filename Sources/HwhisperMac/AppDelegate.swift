@@ -63,6 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (~11% of the ceiling).
     ///
     /// Raised from 180+60 (240s) at user request — "가끔 시간이 조금 부족하다".
+    /// Raised again to 540+60 (600s, 2026-12-17): on that day 4 of 8
+    /// dictations ran into the 300s stop (5 of the 303 before 12-08), i.e.
+    /// long monologues were being cut and split in two. A 613s TTS fixture
+    /// through `AppleSpeechRecognizer` kept every numbered sentence in both
+    /// halves (pitfall 24's chunked input), and the fastest real speech here
+    /// (~6 chars/s) gives ~3,600 chars — inside `chunkCharBudget`.
     /// Safe to do only because the transcriber no longer loses the start of
     /// long recordings (see `AppleSpeechRecognizer.inputChunkSeconds`); before
     /// that fix, raising this cap would have *increased* silent data loss.
@@ -72,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// enumeration spanning the whole recording keeps continuous numbering.
     /// Chunking now only engages above ~2,400 chars, which simulation puts
     /// beyond the worst realistic 5-minute transcript.
-    private static let recordingGracePeriod: TimeInterval = 240
+    private static let recordingGracePeriod: TimeInterval = 540
     private static let recordingFinalWindow: TimeInterval = 60
     private static var recordingMaxDuration: TimeInterval { recordingGracePeriod + recordingFinalWindow }
     private static let notificationAuthorizationRequestedKey = "notificationAuthorizationRequested"
@@ -127,7 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let usageTally = RefinementUsageTally()
     /// Transport-level ceiling for every refiner's URLSession; the per-attempt
     /// bound (RefinementLatency) is what actually cuts a hung call.
-    static let refinerTransportTimeout: TimeInterval = 120
+    /// 180s, not 120s: a 10-minute transcript (~4,800 chars) gives terra a
+    /// final-attempt bound of 3×40+5 = 125s, which a 120s transport cap would
+    /// silently undercut (pitfall 38).
+    static let refinerTransportTimeout: TimeInterval = 180
     var usagePreviewWindow: NSWindow?
     /// Personal dictionary (§3 N-3 triple defense) — read fresh from the
     /// shared actor at each dictation so UI edits apply to the very next
