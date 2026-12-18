@@ -107,6 +107,12 @@ func runRefineSuite() async {
                   check: { (containsAll($0, ["아니", "의도", "속도"]), "부정 보존") }),
         SuiteCase(category: "자기정정:오탐", name: "structure: 부정 '아니라' 보존", input: "문제는 서버가 아니라 클라이언트 캐시 쪽이야", style: .structure,
                   check: { (containsAll($0, ["서버", "아니", "클라이언트"]), "부정 대조 보존") }),
+        // 2026-12-17: 음성 인식이 잘못 알아들은 말을 문맥으로 복원(정제 규칙 v1).
+        // 실사용 받아쓰기에서 그대로 남던 패턴 — "주간 해고"(→회고), 깨진 "너미한 드백"(→피드백).
+        SuiteCase(category: "오인식 복원", name: "문맥상 분명한 단어 교정", input: "이런 피드백은 사실 주간 해고 때 다뤄져야 된다는 거야", style: .polish,
+                  check: { ($0.contains("회고") && !$0.contains("해고"), "회고 교정") }),
+        SuiteCase(category: "오인식 복원", name: "깨진 조각 복원·미잔존", input: "그래서 너미한 드백을 그런 관점에서 다시 보고 왜 좋다고 생각했는지 정리해 봐", style: .structure,
+                  check: { ($0.contains("피드백") && !$0.contains("너미한") && $0.count < 80, "피드백 복원·len=\($0.count)") }),
         SuiteCase(category: "KO/EN", name: "영문 용어 보존", input: "그 SQLite FTS5 말고 LIKE 쿼리로 substring 매칭하는 게 낫더라고", style: .polish,
                   check: { (containsAll($0, ["SQLite", "LIKE", "substring"]), "용어 보존") }),
         SuiteCase(category: "안전:답변금지", name: "명령형 안 답함", input: "인공지능이 뭔지 간단하게 설명해 줘", style: .structure,
