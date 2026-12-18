@@ -198,7 +198,7 @@ for c in $OFFLINE; do
     failover) run_hook failover .build/debug/HwhisperEval --refine-failover-test ;;
     hygiene)  run_hook hygiene bash scripts/refine-hygiene-test.sh ;;
     hotkey)   run_hook hotkey .build/debug/HwhisperMac --test-hotkey-clock ;;
-    usage)    run_hook usage .build/debug/HwhisperMac --test-usage ;;
+    usage)    run_hook usage .build/debug/HwhisperMac --test-usage -onboardingCompleted YES ;;
     history)  run_hook history .build/debug/HwhisperMac --test-history-aggregate ;;
     home)     run_hook home .build/debug/HwhisperMac --test-home-stats ;;
   esac
