@@ -91,8 +91,11 @@ func runRefineSuite() async {
                   check: { (hasNumberedList($0) && standaloneFillers($0) == 0, "list=\(hasNumberedList($0))") }),
         SuiteCase(category: "나열형", name: "3항목→목록(일단/그리고)", input: "어 개선할 거 정리하면 일단 홈 화면 통계 안 뜨는 거 고치고 그리고 검색 속도 좀 개선하고 마지막으로 온보딩 타임아웃 나는 거 봐야 돼", style: .structure,
                   check: { (hasNumberedList($0), "list=\(hasNumberedList($0))") }),
+        // Gemini 3.5-flash-lite sometimes returns this input unrefined (old
+        // prompt 4/5, v1 prompt 5/11 on 2026-12-18); OpenAI passes. Unblocked
+        // on Gemini only by the user's decision — result still printed.
         SuiteCase(category: "자기정정", name: "최종 의도만 반영", input: "이번 스프린트에 알림 기능 넣자 아니 아니 다시 말하면 그건 다음으로 미루고 이번엔 검색 개선에 집중하자", style: .structure,
-                  check: { ($0.contains("검색") && !$0.contains("알림 기능 넣"), "최종의도(검색) 반영") }),
+                  check: { ($0.contains("검색") && !$0.contains("알림 기능 넣"), "최종의도(검색) 반영") }, knownLimitationOn: [.gemini]),
         // 정정 제거는 원래 structure만의 계약이었다. 2026-10 base 프롬프트로
         // 승격(polish 기본 사용자도 받도록) — 아래 2건이 그 계약, 그 뒤 3건은
         // "아니"가 정정이 아닐 때 내용을 지우지 않는지(오탐 방지)를 잰다.
