@@ -34,14 +34,16 @@ public enum TextRefinerError: Error, Sendable {
     }
 
     /// The account is out of credit or past its spending limit (OpenAI
-    /// answers 429 `insufficient_quota`; some proxies use 402). Unlike a
+    /// answers 429 `insufficient_quota`, or since 2026-12 the prepaid-credit
+    /// code `credit_balance_exhausted`; some proxies use 402). Unlike a
     /// rate-limit 429 this doesn't clear in seconds, so nothing else on the
     /// same key is worth trying either.
     public var isQuotaExhausted: Bool {
         guard case .requestFailed(let detail) = self, let status = httpStatus else { return false }
         if status == 402 { return true }
         let lower = detail.lowercased()
-        return status == 429 && (lower.contains("insufficient_quota") || lower.contains("billing"))
+        return status == 429 && (lower.contains("insufficient_quota") || lower.contains("credit_balance")
+            || lower.contains("no credits") || lower.contains("billing"))
     }
 
     /// The failure belongs to the provider account, not to one model: every

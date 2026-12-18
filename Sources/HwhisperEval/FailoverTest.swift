@@ -80,6 +80,13 @@ func runFailoverTest() async {
                  script: ["openai:t": [.error("HTTP 429: code insufficient_quota · You exceeded your current quota")], "gemini:g": [.ok]]) { o, calls, _, lines in
             o.refined != nil && o.model == "gemini:g" && calls == ["openai:t", "gemini:g"] && lines.first?.contains("out of credit") == true ? nil : "\(o.model) \(calls) \(lines)"
         },
+        // 2026-12-18 실사용: 선불 크레딧이 바닥나면 OpenAI가 이 코드를 보냄 —
+        // insufficient_quota만 보던 판별이 놓쳐 mini까지 헛시도(1~3초)한 뒤 Gemini로 갔다.
+        Scenario(name: "OpenAI 선불 크레딧 소진(429 credit_balance_exhausted) → 곧장 Gemini",
+                 candidates: ["openai:t", "openai:m", "gemini:g"],
+                 script: ["openai:t": [.error("HTTP 429: code credit_balance_exhausted — You have no credits remaining.")], "gemini:g": [.ok]]) { o, calls, _, lines in
+            o.refined != nil && o.model == "gemini:g" && calls == ["openai:t", "gemini:g"] && lines.first?.contains("out of credit") == true ? nil : "\(o.model) \(calls) \(lines)"
+        },
         Scenario(name: "OpenAI 키 거부(401) → Gemini로 성공",
                  candidates: ["openai:t", "openai:m", "gemini:g"],
                  script: ["openai:t": [.http(401)], "gemini:g": [.ok]]) { o, calls, _, _ in
