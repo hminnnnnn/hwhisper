@@ -60,7 +60,8 @@ checks_for() {
   case "$1" in
     Sources/HwhisperCore/OpenAICompatibleRefiner.swift) echo "gate hygiene" ;;
     Sources/HwhisperCore/TextRefiner.swift)             echo "gate hygiene failover" ;;
-    Sources/HwhisperCore/RefinementFailover.swift)      echo "failover" ;;
+    Sources/HwhisperCore/RefinementFailover.swift|Sources/HwhisperCore/ProviderHealth.swift) echo "failover" ;;
+    Sources/HwhisperMac/RefinementFailureText.swift)    echo "usage" ;;
     Sources/HwhisperEval/FailoverTest.swift)            echo "failover" ;;
     Sources/HwhisperEval/RefineSuite.swift|Sources/HwhisperEval/main.swift|scripts/release-gate.sh) echo "gate" ;;
     scripts/refine-hygiene*)                            echo "hygiene" ;;

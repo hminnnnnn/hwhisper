@@ -597,6 +597,7 @@ private struct OnboardingRefinementPage: View {
                 try await refiner.refine("연결 테스트입니다.", context: RefinementContext())
             }
             testState = .success("연결 성공")
+            RefinementSettings.clearProviderFailure(provider)
         } catch {
             testState = .failure("연결 실패: \(describeTestError(error))")
         }

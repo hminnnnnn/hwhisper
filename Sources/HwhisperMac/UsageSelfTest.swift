@@ -73,6 +73,27 @@ enum UsageSelfTest {
         let keyOnly = UsageRowBuilder.rows(month: [], today: [], now: now, budgetUSD: 10, hasKey: { $0 == .openai }, organizationSpend: nil)
         check("키만 있으면 $0 줄 표시", keyOnly.map(\.id) == ["openai"] && keyOnly.first?.valueText == "$0.00 / $10.00")
 
+        // Account-level failure line (ProviderHealth): absent when healthy,
+        // present with the streak's start time (local HH:mm) when failing.
+        check("공급자 정상이면 경고 줄 없음", openai?.alert == nil && openai?.alertURL == nil && gemini?.alert == nil)
+        let since = utc(2026, 12, 4, 1, 34)
+        let failing = ProviderHealth.State(kind: .outOfCredit, since: since, lastFailure: utc(2026, 12, 4, 1, 50))
+        let utcZone = TimeZone(identifier: "UTC")!
+        let outRows = UsageRowBuilder.rows(month: month, today: today, now: now, budgetUSD: 10,
+                                           hasKey: { _ in true }, organizationSpend: nil,
+                                           providerHealth: { $0 == .openai ? failing : nil }, timeZone: utcZone)
+        let outOpenAI = outRows.first { $0.id == "openai" }
+        check("크레딧 없음 → 시각과 대체 공급자 표시", outOpenAI?.alert == "크레딧 없음 · 01:34부터 Gemini로 정제 중", outOpenAI?.alert ?? "없음")
+        check("크레딧 없음 → 결제 페이지 링크", outOpenAI?.alertURL == UsageRowBuilder.openAIBillingURL)
+        check("다른 공급자 줄은 영향 없음", outRows.first { $0.id == "gemini" }?.alert == nil)
+        let rejected = ProviderHealth.State(kind: .keyRejected, since: since, lastFailure: since)
+        let keyRows = UsageRowBuilder.rows(month: month, today: today, now: now, budgetUSD: 10,
+                                           hasKey: { $0 == .openai }, organizationSpend: nil,
+                                           providerHealth: { $0 == .openai ? rejected : nil }, timeZone: utcZone)
+        let keyOpenAI = keyRows.first { $0.id == "openai" }
+        check("키 거부 + 대체 키 없음 → 원문 입력 안내, 결제 링크 없음",
+              keyOpenAI?.alert == "API 키 거부 · 01:34부터 정제 없이 원문 입력 중" && keyOpenAI?.alertURL == nil, keyOpenAI?.alert ?? "없음")
+
         print(failures == 0 ? "PASS ✅ usage self-test" : "FAIL ❌ \(failures)건")
         exit(failures == 0 ? 0 : 1)
     }

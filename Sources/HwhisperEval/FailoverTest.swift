@@ -107,6 +107,29 @@ func runFailoverTest() async {
                  script: ["openai:t": [.error("HTTP 429: code insufficient_quota")], "gemini:g": [.slowOK(0.6)]]) { o, calls, _, _ in
             o.refined != nil && calls == ["openai:t", "gemini:g"] ? nil : "\(o.model) \(calls)"
         },
+        // 2026-12-18: the caller remembers account-level failures across
+        // dictations (`ProviderHealth`) and explains a raw fallback, so the
+        // outcome must say which provider failed how, and why it ended raw.
+        Scenario(name: "결과에 공급자 단위 실패 보고(OpenAI 크레딧 없음 → Gemini 성공)",
+                 candidates: ["openai:t", "openai:m", "gemini:g"],
+                 script: ["openai:t": [.error("HTTP 429: code credit_balance_exhausted")], "gemini:g": [.ok]]) { o, _, _, _ in
+            o.refined != nil && o.providerFailures == ["openai": .outOfCredit] ? nil : "\(o.providerFailures)"
+        },
+        Scenario(name: "키 거부는 keyRejected로 보고, 원문 사유도 keyRejected",
+                 candidates: ["openai:t", "openai:m"],
+                 script: ["openai:t": [.http(401)]]) { o, _, _, _ in
+            o.refined == nil && o.providerFailures == ["openai": .keyRejected] && o.lastFailureKind == .keyRejected ? nil : "\(o.providerFailures) \(String(describing: o.lastFailureKind))"
+        },
+        Scenario(name: "일반 503은 공급자 실패로 보고 안 함, 원문 사유 = overloaded",
+                 candidates: ["A", "B"], script: ["A": [.http(503), .http(503)], "B": [.http(503)]]) { o, _, _, _ in
+            o.refined == nil && o.providerFailures.isEmpty && o.lastFailureKind == .overloaded ? nil : "\(o.providerFailures) \(String(describing: o.lastFailureKind))"
+        },
+        Scenario(name: "OpenAI 크레딧 없음 + Gemini 타임아웃 → 원문 사유 = 마지막 실패(timedOut)",
+                 candidates: ["openai:t", "gemini:g"],
+                 script: ["openai:t": [.error("HTTP 429: code insufficient_quota")], "gemini:g": [.stall(30), .stall(30)]],
+                 full: 0.4) { o, _, _, _ in
+            o.refined == nil && o.providerFailures == ["openai": .outOfCredit] && o.lastFailureKind == .timedOut ? nil : "\(o.providerFailures) \(String(describing: o.lastFailureKind))"
+        },
     ]
 
     print("╔══════ REFINEMENT FAILOVER TEST (\(scenarios.count) scenarios, fake refiners, no network) ══════╗")
@@ -175,7 +198,68 @@ func runFailoverTest() async {
     }
     if parseOK { passed += 1; print("[✅] 오류 파싱 — HTTP 상태·키 거부·크레딧 소진 판별 \(parse.count + quota.count)종") }
 
-    let total = scenarios.count + 1
+    // Failure kinds the user-facing raw-fallback message is chosen by.
+    let kinds: [(TextRefinerError, RefinementFailureKind)] = [
+        (.requestFailed("HTTP 429: code credit_balance_exhausted — You have no credits remaining."), .outOfCredit),
+        (.requestFailed("HTTP 402"), .outOfCredit),
+        (.requestFailed("HTTP 401"), .keyRejected),
+        (.requestFailed("HTTP 403: PERMISSION_DENIED"), .keyRejected),
+        (.requestFailed("HTTP 429: code rate_limit_exceeded"), .rateLimited),
+        (.requestFailed("HTTP 503"), .overloaded),
+        (.requestFailed("HTTP 500"), .overloaded),
+        (.timedOut, .timedOut),
+        (.requestFailed("URLError -1009 contacting api.openai.com"), .network),
+        (.requestFailed("transport error (Foo)"), .network),
+        (.requestFailed("HTTP 404"), .other),
+        (.requestFailed("empty completion"), .other),
+        (.unavailable, .other),
+    ]
+    var kindsOK = true
+    for (e, k) in kinds where e.failureKind != k {
+        kindsOK = false
+        print("[❌] 실패 종류 분류 — \(e): \(e.failureKind) (기대 \(k))")
+    }
+    if TextRefinerError.failureKind(of: CancellationError()) != .other { kindsOK = false; print("[❌] 실패 종류 분류 — 비정제 오류") }
+    if kindsOK { passed += 1; print("[✅] 실패 종류 분류 \(kinds.count + 1)종") }
+
+    // ProviderHealth cooldown, driven by an injected clock (no sleeping).
+    var healthFails: [String] = []
+    do {
+        let h = ProviderHealth(cooldown: 600)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let chain = ["openai:t", "openai:m", "gemini:g"]
+        if h.filter(candidates: chain, now: t0).kept != chain { healthFails.append("상태 없음인데 건너뜀") }
+        h.recordFailure(provider: "gemini", kind: .overloaded, at: t0)
+        if h.state(for: "gemini") != nil { healthFails.append("503을 공급자 실패로 기억함") }
+        h.recordFailure(provider: "openai", kind: .outOfCredit, at: t0)
+        let f1 = h.filter(candidates: chain, now: t0.addingTimeInterval(60))
+        if f1.kept != ["gemini:g"] || f1.skipped.map(\.provider) != ["openai"] { healthFails.append("쿨다운 중 건너뛰기: \(f1.kept)") }
+        if h.filter(candidates: ["openai:t", "openai:m"], now: t0.addingTimeInterval(60)).kept != ["openai:t", "openai:m"] {
+            healthFails.append("전부 쿨다운이면 원래 목록 유지 안 됨")
+        }
+        let f2 = h.filter(candidates: chain, now: t0.addingTimeInterval(601))
+        if f2.kept != chain { healthFails.append("10분 뒤 재시도(탐침) 안 함: \(f2.kept)") }
+        // Probe fails again → cooldown restarts from the new failure, `since` kept.
+        let t1 = t0.addingTimeInterval(601)
+        h.recordFailure(provider: "openai", kind: .outOfCredit, at: t1)
+        if h.state(for: "openai")?.since != t0 { healthFails.append("재실패 시 since가 바뀜") }
+        if !h.isCoolingDown("openai", now: t1.addingTimeInterval(599)) { healthFails.append("재실패 후 쿨다운 재시작 안 됨") }
+        if h.isCoolingDown("openai", now: t1.addingTimeInterval(600)) { healthFails.append("재실패 후 10분 지나도 쿨다운") }
+        // Probe succeeds → cleared, returned once for the recovery log.
+        if h.recordSuccess(provider: "openai")?.since != t0 { healthFails.append("회복 시 이전 상태 반환 안 함") }
+        if h.recordSuccess(provider: "openai") != nil || h.state(for: "openai") != nil { healthFails.append("회복 후 상태 남음") }
+        // Clearing (new key saved / connection test passed).
+        h.recordFailure(provider: "openai", kind: .keyRejected, at: t0)
+        if !h.clear(provider: "openai") || h.isCoolingDown("openai", now: t0) { healthFails.append("키 변경 시 해제 안 됨") }
+    }
+    if healthFails.isEmpty {
+        passed += 1
+        print("[✅] 공급자 쿨다운 — 건너뛰기·전부면 유지·10분 뒤 탐침·재실패 시 since 유지·회복·키 변경 해제")
+    } else {
+        print("[❌] 공급자 쿨다운 — \(healthFails.joined(separator: " / "))")
+    }
+
+    let total = scenarios.count + 3
     print("╠════════════════════════════════════════════════════════════════╣")
     print("  \(passed)/\(total) \(passed == total ? "PASS ✅" : "FAIL ❌")")
     exit(passed == total ? 0 : 1)

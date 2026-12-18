@@ -15,12 +15,18 @@ struct UsageRow: Identifiable, Equatable {
     let resetText: String
     let shortResetText: String
     let details: [String]
+    /// Account-level problem to show prominently (amber), e.g. "크레딧 없음 ·
+    /// 11:34부터 Gemini로 정제 중"; nil when the provider is healthy.
+    var alert: String? = nil
+    /// Where to fix `alert` (the OpenAI billing page when out of credit).
+    var alertURL: URL? = nil
 }
 
 /// Pure row construction, kept apart from I/O so `--test-usage` can pin it.
 enum UsageRowBuilder {
     static let budgetKey = "usageMonthlyBudgetUSD"
     static let defaultBudgetUSD = 10.0
+    static let openAIBillingURL = URL(string: "https://platform.openai.com/settings/organization/billing/overview")!
 
     static func rows(
         month: [ModelUsageTotals],
@@ -28,9 +34,28 @@ enum UsageRowBuilder {
         now: Date,
         budgetUSD: Double,
         hasKey: (RefinerProvider) -> Bool,
-        organizationSpend: Result<Double, OpenAIOrganizationCosts.FetchError>?
+        organizationSpend: Result<Double, OpenAIOrganizationCosts.FetchError>?,
+        providerHealth: (RefinerProvider) -> ProviderHealth.State? = { _ in nil },
+        timeZone: TimeZone = .current
     ) -> [UsageRow] {
         var rows: [UsageRow] = []
+        // "크레딧 없음 · 11:34부터 Gemini로 정제 중" while a provider is in an
+        // account-level failure (`ProviderHealth`), so the bar ("$0.34 /
+        // $10.00", this app's estimate) isn't the only thing the user sees.
+        func alert(for provider: RefinerProvider, otherProvider: RefinerProvider) -> (String, URL?)? {
+            guard let state = providerHealth(provider), let label = state.kind.accountStateLabel else { return nil }
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "ko_KR")
+            f.timeZone = timeZone
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            f.dateFormat = calendar.isDate(state.since, inSameDayAs: now) ? "HH:mm" : "M/d HH:mm"
+            let fallback = hasKey(otherProvider) && providerHealth(otherProvider) == nil
+                ? "\(RefinementFailureText.withRo(otherProvider.displayName)) 정제 중"
+                : "정제 없이 원문 입력 중"
+            let url = state.kind == .outOfCredit && provider == .openai ? openAIBillingURL : nil
+            return ("\(label) · \(f.string(from: state.since))부터 \(fallback)", url)
+        }
 
         let openaiMonth = month.filter { $0.provider == RefinerProvider.openai.rawValue }
         if hasKey(.openai) || !openaiMonth.isEmpty {
@@ -47,13 +72,16 @@ enum UsageRowBuilder {
             case .failure?: details.append("조직 사용액을 불러오지 못함")
             case nil: break
             }
+            let openaiAlert = alert(for: .openai, otherProvider: .gemini)
             rows.append(UsageRow(
                 id: "openai", title: "OpenAI", subtitle: modelNames(openaiMonth, fallback: RefinementSettings.model(for: .openai)),
                 fraction: budgetUSD > 0 ? min(1, cost / budgetUSD) : nil,
                 valueText: "\(dollars(cost))\(unpriced ? "+" : "") / \(dollars(budgetUSD))",
                 resetText: "\(remaining(until: reset, from: now)) 후 초기화",
                 shortResetText: shortRemaining(until: reset, from: now),
-                details: details
+                details: details,
+                alert: openaiAlert?.0,
+                alertURL: openaiAlert?.1
             ))
         }
 
@@ -73,7 +101,8 @@ enum UsageRowBuilder {
                 valueText: "\(used) / \(limit)회",
                 resetText: "\(remaining(until: reset, from: now)) 후 초기화 (무료 등급, 모델별 하루 \(limit)회)",
                 shortResetText: shortRemaining(until: reset, from: now),
-                details: ["오늘 \(geminiToday.reduce(0) { $0 + $1.dictations })회 · 이번 달 \(monthCount)회 정제" + average(geminiMonth)]
+                details: ["오늘 \(geminiToday.reduce(0) { $0 + $1.dictations })회 · 이번 달 \(monthCount)회 정제" + average(geminiMonth)],
+                alert: alert(for: .gemini, otherProvider: .openai)?.0
             ))
         }
 
@@ -189,7 +218,14 @@ final class UsageMonitor: ObservableObject {
             UsageRowBuilder.rows(
                 month: month, today: today, now: now, budgetUSD: budgetUSD,
                 hasKey: { !(RefinementSettings.apiKey(for: $0) ?? "").isEmpty },
-                organizationSpend: org
+                organizationSpend: org,
+                // Only while the provider is actually being skipped: once the
+                // cooldown lapses the next dictation probes it again, and a
+                // provider that's no longer tried (e.g. only a fallback) must
+                // not keep a stale "크레딧 없음" line until restart.
+                providerHealth: { p in
+                    ProviderHealth.shared.isCoolingDown(p.rawValue, now: now) ? ProviderHealth.shared.state(for: p.rawValue) : nil
+                }
             )
         }
         rows = build(orgSpend)

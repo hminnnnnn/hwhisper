@@ -516,6 +516,7 @@ struct SettingsView: View {
                 try await OpenAICompatibleRefiner(config: config).refine("연결 테스트입니다.", context: RefinementContext())
             }
             connTestState = .success
+            RefinementSettings.clearProviderFailure(provider)
         } catch {
             connTestState = .failure(describeConnError(error))
         }

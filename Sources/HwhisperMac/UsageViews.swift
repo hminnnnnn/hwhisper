@@ -29,6 +29,36 @@ private func providerSymbol(_ id: String) -> String {
     }
 }
 
+/// Amber account-problem line under a usage row ("크레딧 없음 · 11:34부터
+/// Gemini로 정제 중"), plus a link to where it's fixed when there is one.
+/// Renders nothing for a healthy provider.
+private struct UsageAlertLine: View {
+    let row: UsageRow
+    let font: Font
+
+    var body: some View {
+        if let alert = row.alert {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(verbatim: alert).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let url = row.alertURL {
+                    Spacer(minLength: 4)
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Text(verbatim: "결제 확인 ↗")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Brand.accent)
+                    .help("OpenAI 콘솔의 크레딧·청구 페이지를 엽니다")
+                }
+            }
+            .font(font.weight(.semibold))
+            .foregroundStyle(Brand.warningAmber)
+        }
+    }
+}
+
 /// Settings → 텍스트 정제 → 사용량. Detailed rows plus the monthly budget,
 /// the optional OpenAI admin key (organization-wide spend), and links to the
 /// consoles for what no API key can read (credit balance).
@@ -82,6 +112,7 @@ struct UsageCardView: View {
                     if !row.resetText.isEmpty {
                         Text(verbatim: row.resetText).font(.caption2).foregroundStyle(.secondary)
                     }
+                    UsageAlertLine(row: row, font: .caption)
                     if detailed {
                         ForEach(row.details.filter { !$0.isEmpty }, id: \.self) { line in
                             Text(verbatim: line).font(.caption).foregroundStyle(.secondary)
@@ -162,7 +193,8 @@ struct UsageFooterBar: View {
             Text(verbatim: "사용량").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(monitor.rows) { row in
                 HStack(spacing: 6) {
-                    Image(systemName: providerSymbol(row.id)).font(.caption2).foregroundStyle(Brand.accent)
+                    Image(systemName: row.alert == nil ? providerSymbol(row.id) : "exclamationmark.triangle.fill")
+                        .font(.caption2).foregroundStyle(row.alert == nil ? Brand.accent : Brand.warningAmber)
                     Text(verbatim: row.title).font(.caption2.weight(.semibold)).foregroundStyle(Brand.inkText.opacity(0.85))
                     if let f = row.fraction { UsageBar(fraction: f, width: 44, height: 4) }
                     Text(verbatim: row.shortResetText.isEmpty ? row.valueText : "\(row.valueText) · \(row.shortResetText)")
@@ -170,7 +202,7 @@ struct UsageFooterBar: View {
                         .foregroundStyle(Brand.inkText.opacity(0.8))
                         .lineLimit(1)
                 }
-                .help("\(row.title) · \(row.subtitle)\n\(row.resetText)\n\(row.details.joined(separator: "\n"))")
+                .help("\(row.title) · \(row.subtitle)\(row.alert.map { "\n\($0)" } ?? "")\n\(row.resetText)\n\(row.details.joined(separator: "\n"))")
             }
             Spacer(minLength: 0)
             Button {
@@ -211,6 +243,7 @@ struct UsageMenuView: View {
                     if !row.resetText.isEmpty {
                         Text(verbatim: row.resetText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    UsageAlertLine(row: row, font: .caption2)
                 }
             }
         }

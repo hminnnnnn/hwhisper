@@ -140,6 +140,19 @@ enum RefinementSettings {
     static func setAPIKey(_ value: String, for provider: RefinerProvider) {
         CredentialStore.save(value, account: provider.rawValue)
         NotificationCenter.default.post(name: .refinementAPIKeyDidChange, object: nil)
+        // A new key may fix a rejected key or an empty account: stop skipping
+        // the provider so the next dictation tries it right away.
+        clearProviderFailure(provider)
+    }
+
+    /// Forgets `provider`'s account-level failure (`ProviderHealth`) and
+    /// refreshes the usage views that show it. Called when the user saves a
+    /// key or a connection test for that provider passes.
+    static func clearProviderFailure(_ provider: RefinerProvider) {
+        if ProviderHealth.shared.clear(provider: provider.rawValue) {
+            HwhisperLog.log("refinement: \(provider.rawValue) failure state cleared by user action")
+            NotificationCenter.default.post(name: .refinementUsageDidChange, object: nil)
+        }
     }
 }
 

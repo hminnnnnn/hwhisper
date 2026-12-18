@@ -472,6 +472,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Test/capture: the usage card and the menu-bar rows side by side in
         // one window (`bash scripts/shoot.sh out.png --test-usage-views`).
+        // Add `--test-provider-out-of-credit` to render OpenAI's "크레딧 없음"
+        // alert line (failing since 40 minutes ago) without a real 429.
+        if arguments.contains("--test-provider-out-of-credit") {
+            // First refusal 40 minutes ago, latest one just now (still cooling down).
+            for minutesAgo in [40.0, 1.0] {
+                ProviderHealth.shared.recordFailure(provider: RefinerProvider.openai.rawValue, kind: .outOfCredit,
+                                                    at: Date().addingTimeInterval(-minutesAgo * 60))
+            }
+        }
         if arguments.contains("--test-usage-views") {
             showUsagePreviewWindow()
         }
@@ -587,6 +596,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--test-refining-slow") {
             // Long terra-sized refine: phrases rotate, seconds tick, bar fills.
             recordingIndicator.showRefining(expectedSeconds: 12, structured: true)
+        }
+        // Test-only: the refining pill after the chosen provider was skipped
+        // for being out of credit (the reason line, not the generic retry).
+        if arguments.contains("--test-refining-rerouted") {
+            recordingIndicator.showRefining(expectedSeconds: 3, structured: true)
+            recordingIndicator.showRefiningRerouted("OpenAI 크레딧 없음 — \(RefinementFailureText.withRo("Gemini")) 다듬는 중", expectedSeconds: 3)
         }
         // Test-only: renders the listening pill in its guided-duration final
         // window (the "N초 후 음성 입력이 종료됩니다" countdown notice) so the
@@ -1638,6 +1653,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 candidates.append(next.label)
             }
         }
+        // Skip providers that recently failed at the account level (out of
+        // credit / key rejected) instead of paying a guaranteed refusal on
+        // every dictation; after `ProviderHealth.defaultCooldown` one
+        // dictation probes them again. Never skips everything.
+        let health = ProviderHealth.shared
+        let healthFilter = health.filter(candidates: candidates)
+        for skip in healthFilter.skipped {
+            let retry = skip.state.lastFailure.addingTimeInterval(health.cooldown)
+            HwhisperLog.log("refinement: skipping \(skip.provider) (\(skip.state.kind.rawValue) since \(Self.utcClock(skip.state.since)), retry after \(Self.utcClock(retry)))")
+        }
+        if healthFilter.skipped.isEmpty, candidates.contains(where: { health.isCoolingDown(RefinementFailover.provider(of: $0)) }) {
+            HwhisperLog.log("refinement: every candidate provider is cooling down — trying anyway")
+        }
+        candidates = healthFilter.kept
+        if let primarySkip = healthFilter.skipped.first(where: { $0.provider == provider.rawValue }),
+           let label = primarySkip.state.kind.accountStateLabel,
+           let first = targets[candidates[0]]?.target {
+            let message = "\(provider.displayName) \(label) — \(RefinementFailureText.withRo(first.provider.displayName)) 다듬는 중"
+            let firstExpected = RefinementLatency.expectedSeconds(model: first.model, characters: rawText.count)
+            showProcessingUI { recordingIndicator.showRefiningRerouted(message, expectedSeconds: firstExpected) }
+        }
         let attemptTargets = targets
         var perCandidate: [String: (stall: TimeInterval, full: TimeInterval)] = [:]
         for (label, entry) in targets { perCandidate[label] = attemptBounds(entry.target) }
@@ -1676,10 +1712,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self?.recordingIndicator.showRefiningRetry(attempt: next, of: failover.maxAttempts, expectedSeconds: nextExpected)
                     }
                 }
+            },
+            onProviderSwitch: { [weak self] next, nextLabel, failedProvider, kind in
+                let nextTarget = attemptTargets[nextLabel]?.target
+                let nextExpected = nextTarget.map {
+                    RefinementLatency.expectedSeconds(model: $0.model, characters: rawText.count)
+                } ?? expectedSeconds
+                let failedName = RefinementFailureText.providerName(failedProvider)
+                let message: String
+                if let label = kind.accountStateLabel, let nextTarget, nextTarget.provider.rawValue != failedProvider {
+                    message = "\(failedName) \(label) — \(RefinementFailureText.withRo(nextTarget.provider.displayName)) 다듬는 중"
+                } else {
+                    message = "다른 모델로 이어서 다듬는 중 (\(next)/\(failover.maxAttempts))"
+                }
+                Task { @MainActor in
+                    self?.showProcessingUI {
+                        self?.recordingIndicator.showRefiningRerouted(message, expectedSeconds: nextExpected)
+                    }
+                }
             }
         )
         let refined = outcome.refined
         let usedLabel = outcome.model
+        // Remember account-level failures across dictations; a success on a
+        // provider that was failing means it recovered (credit refilled).
+        let healthNow = Date()
+        for (failedProvider, kind) in outcome.providerFailures {
+            // The verdict is about the key this job used. If the user saved a
+            // new key (or passed a connection test) meanwhile, that cleared the
+            // state on purpose — don't put it back for a key that's gone.
+            let usedKey = targets.values.first { $0.target.provider.rawValue == failedProvider }?.apiKey ?? ""
+            let currentKey = RefinerProvider(rawValue: failedProvider).flatMap { RefinementSettings.apiKey(for: $0) } ?? ""
+            guard usedKey == currentKey else {
+                HwhisperLog.log("refinement: \(failedProvider) \(kind.rawValue) not recorded — its key changed during the job")
+                continue
+            }
+            health.recordFailure(provider: failedProvider, kind: kind, at: healthNow)
+        }
+        if refined != nil {
+            let usedProvider = RefinementFailover.provider(of: usedLabel)
+            if let previous = health.recordSuccess(provider: usedProvider) {
+                let minutes = Int(healthNow.timeIntervalSince(previous.since) / 60)
+                HwhisperLog.log("refinement: \(usedProvider) recovered after \(minutes)m (was \(previous.kind.rawValue) since \(Self.utcClock(previous.since)))")
+            }
+        }
         recordUsage(
             target: targets[usedLabel]?.target ?? primary,
             succeeded: refined != nil,
@@ -1695,8 +1771,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HwhisperLog.log("refinement succeeded (provider=\(used.provider.rawValue), model=\(used.model)\(failoverNote), elapsed=\(String(format: "%.2f", elapsed))s)")
             await insertAndReport(text: refined, snapshot: snapshot, rawText: rawText, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
         } else {
-            await insertAndReport(text: rawText, snapshot: snapshot, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt)
+            // Say why the text went in unrefined — after insertion, via the
+            // "최근 오류" menu line only, so the insertion's own success
+            // feedback isn't replaced by an error.
+            let kind = outcome.lastFailureKind ?? .other
+            let reason = kind.rawFallbackMessage(provider: RefinementFailureText.providerName(RefinementFailover.provider(of: usedLabel)))
+            HwhisperLog.log("refinement fell back to raw text (kind=\(kind.rawValue), model=\(usedLabel))")
+            await insertAndReport(text: rawText, snapshot: snapshot, speechSeconds: speechSeconds, enqueuedAt: enqueuedAt, refinementFallbackReason: reason)
         }
+    }
+
+    /// "02:34Z" — UTC wall clock for log lines (the log is shared in bug
+    /// reports, so no local time zone in it).
+    private static func utcClock(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "HH:mm'Z'"
+        return f.string(from: date)
     }
 
     /// Writes one ledger row for the refinement that just finished (counts
@@ -1723,7 +1815,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// menu bar icon, "최근 오류" menu item, and floating indicator. Shared
     /// by both the raw and refined paths so refinement never changes how
     /// insertion outcomes are reported.
-    private func insertAndReport(text: String, snapshot: TargetContextSnapshot, rawText: String? = nil, speechSeconds: Double = 0, enqueuedAt: ContinuousClock.Instant) async {
+    /// `refinementFallbackReason`: set when `text` is the raw transcript
+    /// because refinement failed — shown as "최근 오류" after a successful
+    /// insertion (and replaced by nil on the next clean one).
+    private func insertAndReport(text: String, snapshot: TargetContextSnapshot, rawText: String? = nil, speechSeconds: Double = 0, enqueuedAt: ContinuousClock.Instant, refinementFallbackReason: String? = nil) async {
         // N-3 last-mile pass: runs after refinement (and on the raw path)
         // so dictionary spellings survive no matter what STT/LLM produced.
         let substituted = await personalDictionary.applyLastMileSubstitution(to: text)
@@ -1762,7 +1857,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pipelineActor.transition(to: .restoring)
         switch outcome {
         case .inserted(_, let bundleIdentifier):
-            setLastError(nil)
+            setLastError(refinementFallbackReason)
             setStatusIcon(Self.successIcon, autoRevertAfter: 1.5)
             // Landing somewhere other than where dictation started is allowed
             // now (the caret is followed, not the snapshot), but it must never
@@ -1777,7 +1872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .copiedToClipboard(let reason):
             // Nothing focused could accept text. The transcript is on the
             // clipboard; say so rather than reporting a bare failure.
-            setLastError(nil)
+            setLastError(refinementFallbackReason)
             setStatusIcon(Self.successIcon, autoRevertAfter: 1.5)
             showProcessingUI { recordingIndicator.showCopiedToClipboard(reason) }
         case .abortedSecureField:

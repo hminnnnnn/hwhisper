@@ -494,6 +494,15 @@ final class RecordingIndicatorController {
         present(.refiningSlow("다른 모델로 이어서 다듬는 중 (\(attempt)/\(total))"))
     }
 
+    /// Refinement moved off the chosen provider for an account-level reason
+    /// (out of credit, key rejected) — say that reason instead of the generic
+    /// failover line, e.g. "OpenAI 크레딧 없음 — Gemini로 다듬는 중".
+    func showRefiningRerouted(_ message: String, expectedSeconds: TimeInterval) {
+        refineProgress = RefineProgress(start: Date(), expected: expectedSeconds,
+                                        structured: refineProgress?.structured ?? false)
+        present(.refiningSlow(message))
+    }
+
     /// Refinement is running past the "taking a while" threshold — keep the
     /// spinner but add an explanatory line so the user knows it's still working
     /// (not stuck) and why. Only swaps in if we're still on a refining state.
